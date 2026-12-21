@@ -30,6 +30,14 @@ BASE_TOOLS = {
     "suite_compose",
     "suite_coverage_report",
     "xray_get_mapping_template",
+    "testcase_from_openapi",
+    "testcase_find_duplicates",
+    "testcase_export",
+    "testdata_boundary",
+    "testdata_pairwise",
+    "testrun_analyze",
+    "testcase_mobile",
+    "testdata_device_matrix",
 }
 
 
@@ -46,6 +54,19 @@ async def tools():
     return {tool.name: tool for tool in await mcp.list_tools()}
 
 
+def _without_titles(schema):
+    """Drop the schema's own ``title`` annotations, keeping fields named title."""
+    if isinstance(schema, dict):
+        return {
+            key: _without_titles(value)
+            for key, value in schema.items()
+            if not (key == "title" and isinstance(value, str))
+        }
+    if isinstance(schema, list):
+        return [_without_titles(item) for item in schema]
+    return schema
+
+
 class TestToolMetadata:
     """Tools must advertise titles, annotations and result schemas."""
 
@@ -57,7 +78,7 @@ class TestToolMetadata:
             assert tool.title, f"{name} has no title"
 
     async def test_analysis_tools_are_annotated_read_only(self, tools):
-        """The nine analysis tools are pure functions; clients should not gate them."""
+        """The analysis tools are pure functions; clients should not gate them."""
         for name in BASE_TOOLS:
             annotations = tools[name].annotations
             assert annotations is not None, name
@@ -73,9 +94,15 @@ class TestToolMetadata:
             assert schema.get("properties"), f"{name} has an empty output schema"
 
     async def test_output_schemas_come_from_the_result_models(self, tools):
-        """Schema and runtime type must have one definition, not two."""
+        """Schema and runtime type must have one definition, not two.
+
+        Newer SDKs drop Pydantic's generated titles from what they publish;
+        those carry no contract, so they are ignored on both sides.
+        """
         for name in BASE_TOOLS:
-            assert tools[name].output_schema == RESULT_MODELS[name].model_json_schema()
+            assert _without_titles(tools[name].output_schema) == _without_titles(
+                RESULT_MODELS[name].model_json_schema()
+            )
 
     async def test_input_schemas_are_derived_from_the_signatures(self, tools):
         assert tools["testcase_lint"].input_schema["required"] == ["testcase"]
@@ -127,6 +154,18 @@ class TestStructuredContent:
         "suite_compose": {"testcases": [SAMPLE], "target": "regression"},
         "suite_coverage_report": {"testcases": [SAMPLE], "requirements": ["REQ-1"]},
         "xray_get_mapping_template": {},
+        "testcase_from_openapi": {
+            "spec": {"openapi": "3.0.0", "paths": {"/a": {"get": {"responses": {"200": {}}}}}}
+        },
+        "testcase_find_duplicates": {"testcases": [SAMPLE, SAMPLE]},
+        "testcase_export": {"testcases": [SAMPLE], "target": "gherkin"},
+        "testdata_boundary": {"fields": [{"name": "age", "type": "integer", "minimum": 18}]},
+        "testdata_pairwise": {"parameters": {"a": [1, 2], "b": ["x"]}},
+        "testrun_analyze": {"runs": ["<testsuite><testcase name='t'/></testsuite>"]},
+        "testcase_mobile": {"app_name": "Shop", "features": ["camera"]},
+        "testdata_device_matrix": {
+            "devices": [{"name": "Pixel 8", "platform": "android", "os_version": "14", "usage": 9}]
+        },
     }
 
     def test_every_base_tool_is_exercised(self):
@@ -180,6 +219,33 @@ class TestProtocolErrors:
         async with mcp_session() as client:
             result = await client.call_tool("testcase_to_xray", {"testcase": {}})
         assert result.is_error is True
+
+    @pytest.mark.parametrize(
+        ("tool_name", "arguments", "expected"),
+        [
+            ("testcase_to_xray", {"testcase": {}}, "QA_MCP_XRAY_PROJECT_KEY"),
+            ("testrun_analyze", {"runs": ["report.xml"]}, "QA_MCP_WORKSPACE_DIR"),
+            ("testrun_analyze", {"runs": ["<html/>"]}, "JUnit"),
+            ("testcase_from_openapi", {"spec": "{}"}, "openapi"),
+            ("testdata_pairwise", {"parameters": {"a": [1]}}, "en az iki parametre"),
+        ],
+    )
+    async def test_the_caller_can_read_why_it_failed(self, tool_name, arguments, expected):
+        """mcp 2.x withholds the text of any exception that is not a ToolError."""
+        async with mcp_session() as client:
+            result = await client.call_tool(tool_name, arguments)
+        assert result.is_error is True
+        assert expected in result.content[0].text
+
+    async def test_a_crash_does_not_leak_its_text(self, monkeypatch):
+        def crash(**_kwargs):
+            raise RuntimeError("internal detail")
+
+        monkeypatch.setattr("qa_mcp.server.analyze_runs", crash)
+        async with mcp_session() as client:
+            result = await client.call_tool("testrun_analyze", {"runs": ["x"]})
+        assert result.is_error is True
+        assert "internal detail" not in result.content[0].text
 
     async def test_successful_call_is_not_flagged(self):
         async with mcp_session() as client:
@@ -272,6 +338,8 @@ class TestPrompts:
             "select-smoke-tests",
             "generate-negative-scenarios",
             "review-test-coverage",
+            "triage-test-failures",
+            "design-api-tests",
         }
         assert all(p.title for p in prompts.values())
 

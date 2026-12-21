@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qa-mcp"
-version = "2.1.1"
-description = "QA-MCP: Test Standardization & Orchestration Server - MCP server for test case generation, quality control, and Xray integration"
+version = "2.2.0"
+description = "QA-MCP: Test Standardization & Orchestration Server - MCP server for test design, quality control, run analysis, and Xray, SonarQube and BrowserStack integration"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -19,7 +19,11 @@ keywords = [
     "testing",
     "test-automation",
     "xray",
-    "jira"
+    "jira",
+    "playwright",
+    "appium",
+    "browserstack",
+    "sonarqube",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -32,10 +36,12 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
-    "mcp>=2.1.0,<3.0.0",
+    "mcp>=2.2.0,<3.0.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "httpx>=0.27.0",
+    "defusedxml>=0.7.1",
+    "pyyaml>=6.0",
     "rich>=13.0.0",
     "python-dotenv>=1.0.0",
 ]
@@ -49,6 +55,8 @@ dev = [
     "ruff>=0.4.0",
     "mypy>=1.10.0",
     "pre-commit>=3.5.0",
+    "types-PyYAML>=6.0",
+    "types-defusedxml>=0.7",
 ]
 ci = [
     "bandit>=1.7.0",

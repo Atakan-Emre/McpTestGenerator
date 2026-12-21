@@ -39,7 +39,7 @@ pip install -e .
 qa-mcp
 ```
 
-### 3. Connect to Cursor/Claude Desktop
+### 3. Connect an MCP Client
 
 ```json
 {
@@ -108,9 +108,9 @@ pytest tests/ -v
 }
 ```
 
-### Claude Desktop
+### Other Desktop Clients
 
-Add to `~/.claude/claude_desktop_config.json`:
+Add to the client's MCP configuration file:
 
 ```json
 {
@@ -140,7 +140,7 @@ Add to `~/.claude/claude_desktop_config.json`:
 
 ## 🔧 Tool Usage Examples
 
-Tool names use underscores to stay compatible with Claude Desktop's MCP validator.
+Tool names use underscores to stay compatible with strict MCP clients.
 
 ### 1. Test Case Generation (`testcase_generate`)
 
@@ -369,6 +369,78 @@ Tool names use underscores to stay compatible with Claude Desktop's MCP validato
 }
 ```
 
+### 10. API Tests from OpenAPI (`testcase_from_openapi`)
+
+`spec` is a path inside `QA_MCP_WORKSPACE_DIR`, or the document itself.
+
+```json
+{ "spec": "docs/openapi.yaml", "path_prefix": "/orders", "methods": ["POST"] }
+```
+
+### 11. Test Run Analysis (`testrun_analyze`)
+
+One entry per run, oldest first: a JUnit XML or Playwright JSON file, a directory of JUnit files, or the report text.
+
+```json
+{ "runs": ["reports/monday.xml", "reports/tuesday.xml", "reports/today"] }
+```
+
+### 12. Boundary Values (`testdata_boundary`)
+
+```json
+{ "fields": [{ "name": "age", "type": "integer", "minimum": 18, "maximum": 65 }] }
+```
+
+### 13. Pairwise Combinations (`testdata_pairwise`)
+
+```json
+{
+  "parameters": {
+    "browser": ["Chrome", "Firefox", "Safari"],
+    "os": ["Windows", "macOS"],
+    "lang": ["tr", "en"]
+  },
+  "forbidden": [{ "browser": "Safari", "os": "Windows" }]
+}
+```
+
+### 14. Find Duplicates (`testcase_find_duplicates`)
+
+```json
+{ "testcases": [...], "threshold": 0.85 }
+```
+
+### 15. Export (`testcase_export`)
+
+`target` accepts `gherkin`, `csv`, `markdown`, `pytest`, `playwright`, `playwright-python`, `appium`.
+
+```json
+{ "testcases": [...], "target": "playwright" }
+```
+
+### 16. Mobile Test Cases (`testcase_mobile`)
+
+`features`: `offline`, `camera`, `location`, `notifications`, `deep_links`, `biometrics`, `payments`, `forms`.
+
+```json
+{ "app_name": "Shop", "features": ["camera", "payments"], "platforms": ["android", "ios"] }
+```
+
+### 17. Device Matrix (`testdata_device_matrix`)
+
+`usage` is a percentage or user count from your own analytics. For browsers, put the browser name in `platform`.
+
+```json
+{
+  "devices": [
+    { "name": "Galaxy S24", "platform": "android", "os_version": "14", "usage": 30 },
+    { "name": "iPhone 15", "platform": "ios", "os_version": "17.2", "usage": 28 }
+  ],
+  "target_coverage": 80,
+  "max_devices": 5
+}
+```
+
 ---
 
 ## 📚 Resource Access
@@ -417,7 +489,8 @@ full reference, including connecting a Jira/Xray tenant, is in
 | `QA_MCP_XRAY_API_TOKEN` | — | API token or personal access token |
 | `QA_MCP_XRAY_PROJECT_KEY` | — | Default Jira project key |
 | `QA_MCP_XRAY_CUSTOM_FIELDS` | `{}` | QA-MCP field → Jira custom field id, as JSON |
-| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish `xray_create_test`, which writes to Jira |
+| `QA_MCP_WORKSPACE_DIR` | — | Directory tools may read files from |
+| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish the tools that write to Jira |
 
 ```bash
 qa-mcp --check-config
@@ -429,7 +502,11 @@ fails here rather than on the first tool call.
 
 **Conditional tools.** `xray_verify_connection`, `xray_get_test` and
 `xray_search_tests` appear only once a tenant is configured;
-`xray_create_test` appears only when `QA_MCP_ENABLE_WRITE_TOOLS` is true.
+`xray_create_test` and `xray_import_results` appear only when
+`QA_MCP_ENABLE_WRITE_TOOLS` is true. The
+read-only `sonar_*` and `browserstack_*` tools appear once SonarQube or
+BrowserStack is configured; see
+[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md#7-connect-sonarqube).
 
 **Runtime note:** QA-MCP runs in `stdio` mode only. The 1.x variable names
 (`LOG_LEVEL`, `AUDIT_LOG_ENABLED`, `ENABLE_WRITE_TOOLS`) are still accepted so
@@ -453,7 +530,7 @@ python -m qa_mcp.server
 - Make sure the configured `command` path is valid
 - Run `qa-mcp` manually once to verify the CLI starts
 - Check the MCP client config file for JSON mistakes
-- Restart Cursor/Claude Desktop after config changes
+- Restart the client after config changes
 
 ### Debug Mode
 
@@ -494,7 +571,7 @@ pip install -e .
 qa-mcp
 ```
 
-### 3. Cursor/Claude Desktop'a Bağla
+### 3. MCP İstemcisine Bağla
 
 ```json
 {
@@ -563,9 +640,9 @@ pytest tests/ -v
 }
 ```
 
-### Claude Desktop
+### Diğer Masaüstü İstemciler
 
-`~/.claude/claude_desktop_config.json` dosyasına ekleyin:
+İstemcinin MCP yapılandırma dosyasına ekleyin:
 
 ```json
 {
@@ -595,7 +672,7 @@ pytest tests/ -v
 
 ## 🔧 Tool Kullanım Örnekleri
 
-Tool adları Claude Desktop MCP doğrulayıcısıyla uyum için underscore kullanır.
+Tool adları katı MCP istemcileriyle uyum için underscore kullanır.
 
 ### 1. Test Case Üretimi (`testcase_generate`)
 
@@ -824,6 +901,78 @@ Tool adları Claude Desktop MCP doğrulayıcısıyla uyum için underscore kulla
 }
 ```
 
+### 10. OpenAPI'dan API Testi (`testcase_from_openapi`)
+
+`spec`, `QA_MCP_WORKSPACE_DIR` içindeki bir yol veya dokümanın kendisidir.
+
+```json
+{ "spec": "docs/openapi.yaml", "path_prefix": "/orders", "methods": ["POST"] }
+```
+
+### 11. Koşum Analizi (`testrun_analyze`)
+
+Her koşum için bir öğe, en eskiden en yeniye: JUnit XML veya Playwright JSON dosyası, JUnit dizini ya da rapor metni.
+
+```json
+{ "runs": ["reports/monday.xml", "reports/tuesday.xml", "reports/today"] }
+```
+
+### 12. Sınır Değerler (`testdata_boundary`)
+
+```json
+{ "fields": [{ "name": "age", "type": "integer", "minimum": 18, "maximum": 65 }] }
+```
+
+### 13. Pairwise Kombinasyon (`testdata_pairwise`)
+
+```json
+{
+  "parameters": {
+    "browser": ["Chrome", "Firefox", "Safari"],
+    "os": ["Windows", "macOS"],
+    "lang": ["tr", "en"]
+  },
+  "forbidden": [{ "browser": "Safari", "os": "Windows" }]
+}
+```
+
+### 14. Kopyaları Bul (`testcase_find_duplicates`)
+
+```json
+{ "testcases": [...], "threshold": 0.85 }
+```
+
+### 15. Dışa Aktarma (`testcase_export`)
+
+`target` değerleri: `gherkin`, `csv`, `markdown`, `pytest`, `playwright`, `playwright-python`, `appium`.
+
+```json
+{ "testcases": [...], "target": "playwright" }
+```
+
+### 16. Mobil Test Üretimi (`testcase_mobile`)
+
+`features`: `offline`, `camera`, `location`, `notifications`, `deep_links`, `biometrics`, `payments`, `forms`.
+
+```json
+{ "app_name": "Shop", "features": ["camera", "payments"], "platforms": ["android", "ios"] }
+```
+
+### 17. Cihaz Matrisi (`testdata_device_matrix`)
+
+`usage`, kendi analitik verinizdeki yüzde veya kullanıcı sayısıdır. Tarayıcılar için `platform` alanına tarayıcı adını yazın.
+
+```json
+{
+  "devices": [
+    { "name": "Galaxy S24", "platform": "android", "os_version": "14", "usage": 30 },
+    { "name": "iPhone 15", "platform": "ios", "os_version": "17.2", "usage": 28 }
+  ],
+  "target_coverage": 80,
+  "max_devices": 5
+}
+```
+
 ---
 
 ## 📚 Resource Erişimi
@@ -867,9 +1016,10 @@ Tool adları Claude Desktop MCP doğrulayıcısıyla uyum için underscore kulla
 | `QA_MCP_XRAY_API_TOKEN` | — | API token veya personal access token |
 | `QA_MCP_XRAY_PROJECT_KEY` | — | Varsayılan Jira proje anahtarı |
 | `QA_MCP_XRAY_CUSTOM_FIELDS` | `{}` | QA-MCP alanı → Jira custom field id (JSON) |
-| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Jira'ya yazan `xray_create_test` tool'unu yayınlar |
+| `QA_MCP_WORKSPACE_DIR` | — | Tool'ların dosya okuyabileceği dizin |
+| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Jira'ya yazan tool'ları yayınlar |
 
-Tam referans ve tenant bağlama adımları için:
+Tam referans, tenant ve SonarQube bağlama adımları için:
 **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md)**.
 
 `qa-mcp --check-config` yapılandırmayı doğrular, neyin yayınlanacağını yazdırır
@@ -895,7 +1045,7 @@ python -m qa_mcp.server
 - Tanımlanan `command` yolunun geçerli olduğundan emin olun
 - CLI'nin açıldığını doğrulamak için `qa-mcp` komutunu bir kez manuel çalıştırın
 - MCP istemci config dosyasında JSON hatası olmadığını kontrol edin
-- Config değişikliğinden sonra Cursor/Claude Desktop'ı yeniden başlatın
+- Config değişikliğinden sonra istemciyi yeniden başlatın
 
 ### Debug Modu
 

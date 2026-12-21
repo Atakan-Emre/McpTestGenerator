@@ -436,8 +436,8 @@ class TestComposeTool:
 class TestMcpServerToolNames:
     """Published tool naming compatibility."""
 
-    async def test_tool_names_are_claude_desktop_safe(self):
-        """Claude Desktop rejects a tool list containing dotted names."""
+    async def test_tool_names_are_client_safe(self):
+        """Strict clients reject a tool list containing dotted names."""
         from qa_mcp.server import mcp
 
         pattern = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
