@@ -275,10 +275,100 @@ suite_coverage_report tool'unu kullanarak analiz yap:
     }
 
 
+def get_triage_test_failures_prompt(runs: list[str] | None = None) -> dict[str, Any]:
+    """
+    Get the prompt template for triaging failed tests.
+
+    MCP Prompt Name: triage-test-failures
+    """
+    base_prompt = """Sen bir QA uzmanısın. Son test koşumundaki hataları sınıflandırman gerekiyor.
+
+## Yöntem
+
+1. testrun_analyze tool'unu çalıştır. Koşumları en eskiden en yeniye ver; varsa
+   dosya yolu kullan, rapor içeriğini kopyalama.
+2. failure_clusters'ı büyükten küçüğe incele. Aynı imza çoğunlukla tek bir nedendir.
+3. Her kümeyi sınıflandır:
+   - **Ürün hatası**: regressions listesinde veya beklenen davranış bozulmuş
+   - **Flaky test**: flaky listesinde; bekleme, sıra bağımlılığı, paylaşılan veri ara
+   - **Ortam sorunu**: bağlantı, zaman aşımı, kimlik doğrulama hataları
+   - **Eskimiş test**: ürün bilinçli değişmiş, test güncellenmemiş
+
+## Kurallar
+
+- Kanıtı olmayan sınıflandırmayı "belirsiz" olarak işaretle ve hangi bilginin
+  eksik olduğunu yaz.
+- Tek koşuma bakarak bir teste flaky deme.
+- Regresyonu tekrar çalıştırarak geçiştirmeyi önerme.
+
+## Output Format
+
+Her küme için: imza, etkilenen test sayısı, sınıf, kanıt, önerilen sonraki adım.
+"""
+
+    if runs:
+        base_prompt += "\n\n## Koşumlar\n\n" + "\n".join(f"- {run}" for run in runs)
+
+    return {
+        "name": "triage-test-failures",
+        "description": "Test hatası sınıflandırma rehberi",
+        "prompt": base_prompt,
+        "arguments": [
+            {
+                "name": "runs",
+                "description": "JUnit XML dosya yolları, en eskiden en yeniye",
+                "required": False,
+            },
+        ],
+    }
+
+
+def get_design_api_tests_prompt(spec: str | None = None) -> dict[str, Any]:
+    """
+    Get the prompt template for designing API tests.
+
+    MCP Prompt Name: design-api-tests
+    """
+    base_prompt = """Sen bir API test uzmanısın. Bir OpenAPI dokümanından test tasarlaman gerekiyor.
+
+## Yöntem
+
+1. testcase_from_openapi tool'unu çalıştır. Büyük API'lerde path_prefix veya tags
+   ile parça parça ilerle; remaining_operations boşalana kadar devam et.
+2. spec_gaps listesini kullanıcıya raporla. Bunlar dokümanın eksikleridir ve
+   beklenen sonucu tahmin etmek yerine geliştiriciyle netleştirilmelidir.
+3. Dokümanın söyleyemediği senaryoları ekle:
+   - İş kuralları ve alanlar arası bağımlılıklar
+   - Uç noktalar arası akış (oluştur, oku, güncelle, sil)
+   - Aynı isteğin iki kez gönderilmesi ve eşzamanlı güncelleme
+   - Başka kullanıcının kaydına erişim
+4. Çok parametreli uç noktalarda testdata_pairwise ile kombinasyonları azalt.
+5. testcase_find_duplicates ve testcase_lint_batch ile sonucu temizle.
+"""
+
+    if spec:
+        base_prompt += f"\n\n## Doküman\n\n{spec}"
+
+    return {
+        "name": "design-api-tests",
+        "description": "API testi tasarım rehberi",
+        "prompt": base_prompt,
+        "arguments": [
+            {
+                "name": "spec",
+                "description": "OpenAPI dokümanının dosya yolu",
+                "required": False,
+            },
+        ],
+    }
+
+
 # Registry of all available prompts
 PROMPT_REGISTRY = {
     "create-manual-test": get_create_manual_test_prompt,
     "select-smoke-tests": get_select_smoke_tests_prompt,
     "generate-negative-scenarios": get_generate_negative_scenarios_prompt,
     "review-test-coverage": get_review_test_coverage_prompt,
+    "triage-test-failures": get_triage_test_failures_prompt,
+    "design-api-tests": get_design_api_tests_prompt,
 }

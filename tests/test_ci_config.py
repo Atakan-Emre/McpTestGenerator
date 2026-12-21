@@ -273,7 +273,13 @@ class TestSettingsDocumentation:
 
     def test_every_setting_is_documented(self):
         """A setting nobody can discover may as well not exist."""
-        from qa_mcp.config import LintSettings, Settings, XraySettings
+        from qa_mcp.config import (
+            BrowserStackSettings,
+            LintSettings,
+            Settings,
+            SonarSettings,
+            XraySettings,
+        )
 
         text = ENV_EXAMPLE.read_text(encoding="utf-8")
         documented = set(re.findall(r"^#?\s*(QA_MCP_[A-Z_]+)=", text, re.M))
@@ -283,9 +289,11 @@ class TestSettingsDocumentation:
             (Settings, "QA_MCP_"),
             (LintSettings, "QA_MCP_LINT_"),
             (XraySettings, "QA_MCP_XRAY_"),
+            (SonarSettings, "QA_MCP_SONAR_"),
+            (BrowserStackSettings, "QA_MCP_BROWSERSTACK_"),
         ):
             for name in model.model_fields:
-                if name in ("lint", "xray"):
+                if name in ("lint", "xray", "sonar", "browserstack"):
                     continue
                 declared.add(prefix + name.upper())
 
@@ -296,6 +304,8 @@ class TestSettingsDocumentation:
         """Copying the file must not switch on a tenant or write access."""
         text = ENV_EXAMPLE.read_text(encoding="utf-8")
         assert "QA_MCP_XRAY_ENABLED=false" in text
+        assert "QA_MCP_SONAR_ENABLED=false" in text
+        assert "QA_MCP_BROWSERSTACK_ENABLED=false" in text
         assert "QA_MCP_ENABLE_WRITE_TOOLS=false" in text
 
 
@@ -328,6 +338,12 @@ class TestReadmeAccuracy:
             "QA_MCP_XRAY_BASE_URL": "https://example.invalid",
             "QA_MCP_XRAY_API_TOKEN": "t",
             "QA_MCP_ENABLE_WRITE_TOOLS": "true",
+            "QA_MCP_SONAR_ENABLED": "true",
+            "QA_MCP_SONAR_BASE_URL": "https://example.invalid",
+            "QA_MCP_SONAR_TOKEN": "t",
+            "QA_MCP_BROWSERSTACK_ENABLED": "true",
+            "QA_MCP_BROWSERSTACK_USERNAME": "u",
+            "QA_MCP_BROWSERSTACK_ACCESS_KEY": "k",
         }
         before = {tool.name for tool in mcp._tool_manager.list_tools()}
         os.environ.update(tenant)
@@ -342,10 +358,18 @@ class TestReadmeAccuracy:
                 os.environ.pop(key, None)
 
         documented = set(
-            re.findall(r"\| `(testcase_[a-z_]+|suite_[a-z_]+|xray_[a-z_]+)`", self._text())
+            re.findall(
+                r"\| `(testcase_[a-z_]+|suite_[a-z_]+|xray_[a-z_]+|sonar_[a-z_]+|testdata_[a-z_]+|testrun_[a-z_]+|browserstack_[a-z_]+)`",
+                self._text(),
+            )
         )
         assert not names - documented, f"undocumented tools: {sorted(names - documented)}"
         assert not documented - names, f"documented but absent: {sorted(documented - names)}"
+
+    def test_the_turkish_readme_lists_the_same_tools_and_settings(self):
+        turkish = (REPO_ROOT / "README.tr.md").read_text(encoding="utf-8")
+        for pattern in (r"^\| `([a-z]+_[a-z_]+)`", r"^\| `(QA_MCP_[A-Z_]+)`"):
+            assert re.findall(pattern, turkish, re.M) == re.findall(pattern, self._text(), re.M)
 
     def test_conditional_tools_are_not_listed_as_always_available(self):
         """Promising a Jira tool to someone with no tenant is a support ticket."""
@@ -357,22 +381,34 @@ class TestReadmeAccuracy:
             "xray_get_test",
             "xray_search_tests",
             "xray_create_test",
+            "xray_import_results",
+            "sonar_quality_gate",
+            "sonar_coverage_gaps",
+            "browserstack_analyze_build",
         ):
             assert f"| `{conditional}`" not in always_on_section, (
                 f"{conditional} is listed as always available"
             )
 
     def test_environment_variables_named_in_the_readme_exist(self):
-        from qa_mcp.config import LintSettings, Settings, XraySettings
+        from qa_mcp.config import (
+            BrowserStackSettings,
+            LintSettings,
+            Settings,
+            SonarSettings,
+            XraySettings,
+        )
 
         declared = set()
         for model, prefix in (
             (Settings, "QA_MCP_"),
             (LintSettings, "QA_MCP_LINT_"),
             (XraySettings, "QA_MCP_XRAY_"),
+            (SonarSettings, "QA_MCP_SONAR_"),
+            (BrowserStackSettings, "QA_MCP_BROWSERSTACK_"),
         ):
             for name in model.model_fields:
-                if name not in ("lint", "xray"):
+                if name not in ("lint", "xray", "sonar", "browserstack"):
                     declared.add(prefix + name.upper())
 
         text = self._text()
@@ -418,7 +454,9 @@ class TestDependencyPins:
         import qa_mcp
 
         version = qa_mcp.__version__
-        offenders = [d for d in self._dependencies() if version in d]
+        # Chosen, not bumped: 2.2.0 is the first mcp 2.x without known CVEs.
+        deliberate = {"mcp>=2.2.0,<3.0.0"}
+        offenders = [d for d in self._dependencies() if version in d and d not in deliberate]
 
         assert not offenders, (
             f"dependency pin(s) carrying the package version {version}: {offenders}"
@@ -429,6 +467,21 @@ class TestDependencyPins:
         mcp_pins = [d for d in self._dependencies() if d.startswith("mcp")]
         assert mcp_pins, "the mcp dependency disappeared"
         assert "<3.0.0" in mcp_pins[0], mcp_pins
+
+    def test_the_lock_file_satisfies_the_mcp_floor(self):
+        """Regression: uv.lock kept mcp 1.26.0 through the whole 2.x migration,
+        so a locked install got an SDK the server cannot even import.
+        """
+        lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+        locked = re.search(r'^name = "mcp"\nversion = "([\d.]+)', lock, re.M)
+        pin = next(d for d in self._dependencies() if d.startswith("mcp"))
+        floor = re.search(r">=([\d.]+)", pin)
+        assert locked and floor
+
+        def parts(version: str) -> tuple[int, ...]:
+            return tuple(int(p) for p in version.split("."))
+
+        assert parts(locked.group(1)) >= parts(floor.group(1)), "run `uv lock --upgrade`"
 
     def test_release_runbook_points_at_the_bump_script(self):
         runbook = (REPO_ROOT / "docs/PUBLISHING.md").read_text(encoding="utf-8")

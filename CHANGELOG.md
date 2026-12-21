@@ -9,6 +9,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.0] - 2026-12-21
+
+### Security
+- **The mcp floor is now 2.2.0.** 2.0.x and 2.1.x carry five published
+  vulnerabilities (CVE-2026-59951, CVE-2026-115563, CVE-2026-116684,
+  CVE-2026-116685, CVE-2026-116686), all fixed in 2.2.0. They sit in the SDK's
+  HTTP server, client and OAuth code, which QA-MCP's stdio server does not use,
+  but `pip install` could still resolve to an affected version
+- **`uv.lock` still pinned mcp 1.26.0**, untouched since before the 2.x
+  migration, so a locked install could not start the server at all and carried
+  other vulnerable dependencies. Regenerated; `pip-audit` reports none. A test
+  now fails when the lock falls below the declared mcp floor
+
+### Added
+- **`testrun_analyze`**: reads JUnit XML from any runner and Playwright's JSON
+  report, groups the latest failures by cause, separates regressions (passed, now
+  failing) from flaky tests (outcome keeps changing, or changed on retry), and
+  shows which tests fail in only some browsers
+- **`testcase_from_openapi`**: test cases from OpenAPI 3.0/3.1 and Swagger 2.0,
+  one per concern and endpoint, plus a list of what the document leaves undefined
+- **`testdata_boundary`** and **`testdata_pairwise`**: boundary value analysis,
+  and pairwise combinations with constraints. Both deterministic
+- **`testcase_find_duplicates`**: near-duplicates, ignoring template phrasing
+  that every generated case shares
+- **`testcase_export`**: Gherkin, CSV, Markdown, and pytest, Playwright
+  (TypeScript and Python) and Appium skeletons, marked as not implemented so they
+  never count as passed
+- **`testcase_mobile`**: cases for what breaks on a phone: interruptions, updates,
+  permissions, offline use, deep links, biometrics, payments
+- **`testdata_device_matrix`**: the fewest devices or browsers that represent every
+  platform, every common OS version, and a target share of your users
+- **BrowserStack integration**, read-only and off by default:
+  `browserstack_list_builds` and `browserstack_analyze_build`, which tells tests
+  failing everywhere from those failing only on some devices
+- **`xray_import_results`**: imports a JUnit report as a Test Execution, on Cloud
+  and Server/DC. Published only with `QA_MCP_ENABLE_WRITE_TOOLS`
+- **`QA_MCP_WORKSPACE_DIR`**: lets tools take a path instead of the content. Off
+  by default, confined to that directory, read-only
+- Prompts `triage-test-failures` and `design-api-tests`
+- New dependencies: `defusedxml` and `pyyaml`
+- **SonarQube integration**, read-only and off by default:
+  `sonar_verify_connection`, `sonar_quality_gate`, `sonar_search_issues` and
+  `sonar_coverage_gaps`, published only when `QA_MCP_SONAR_ENABLED` is true.
+  Configured through `QA_MCP_SONAR_*` and validated at startup like the Jira
+  tenant. Needs SonarQube Server 10.2+ or SonarQube Cloud
+
+### Changed
+- The README is rewritten, with the Turkish version in `README.tr.md`
+
+### Fixed
+- **Error messages reach the client again.** mcp 2.x hides the text of any
+  exception it does not recognise, so a missing project key or a rejected Jira
+  or SonarQube token showed only "Error executing tool ..."
+- **`xray_search_tests` failed on Jira Cloud.** Atlassian removed
+  `/rest/api/3/search`, which now answers 410 Gone. Cloud uses `/search/jql`;
+  Server/DC is unchanged. The new endpoint reports no total, so `total` is null
+  when there are more matches than were returned
+- **`QA_MCP_LOG_LEVEL` had no effect.** The SDK installs a root log handler when
+  the server is built, which made the later `basicConfig` call a no-op
+- Request URLs, which carry argument values such as project and issue keys, are
+  no longer logged at INFO by the HTTP client
+- The output-schema test no longer depends on the generated titles that newer
+  mcp releases leave out of published schemas
+
+---
+
 ## [2.1.1] - 2026-09-02
 
 Both fixes came out of driving the server, over stdio, against a contract
@@ -285,7 +351,7 @@ smell is a literal baked into the steps. `BAD-003` now scores 57/F.
 
 ### Fixed
 - Formatted the MCP server module to satisfy the strict Ruff formatting gate in CI
-- Rolled forward the Claude Desktop-compatible tool name release into a clean `1.0.4` publish target
+- Rolled forward the client-compatible tool name release into a clean `1.0.4` publish target
 
 ### Documentation
 - Synchronized PyPI, Docker, compose, and publishing references to `1.0.4`
@@ -295,12 +361,12 @@ smell is a literal baked into the steps. `BAD-003` now scores 57/F.
 ## [1.0.3] - 2026-04-14
 
 ### Fixed
-- Renamed public MCP tool names to underscore format so Claude Desktop accepts the server tool list
+- Renamed public MCP tool names to underscore format so strict MCP clients accept the server tool list
 - Preserved backward compatibility by continuing to accept legacy dotted tool aliases on tool calls
 - Synchronized PyPI package version, Docker image metadata, and compose defaults to `1.0.3`
 
 ### Documentation
-- Updated README, usage guide, prompt templates, and Docker Hub description to reflect Claude-safe tool names
+- Updated README, usage guide, prompt templates, and Docker Hub description to reflect the client-safe tool names
 
 ---
 

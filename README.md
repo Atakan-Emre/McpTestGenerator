@@ -1,494 +1,230 @@
 # QA-MCP v2
 
-<div align="center">
-
-[![CI](https://github.com/Atakan-Emre/McpTestGenerator/workflows/CI/badge.svg)](https://github.com/Atakan-Emre/McpTestGenerator/actions/workflows/ci.yml)
-[![PyPI version](https://img.shields.io/pypi/v/qa-mcp.svg)](https://pypi.org/project/qa-mcp/)
+[![CI](https://github.com/Atakan-Emre/McpTestGenerator/actions/workflows/ci.yml/badge.svg)](https://github.com/Atakan-Emre/McpTestGenerator/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/qa-mcp.svg)](https://pypi.org/project/qa-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/qa-mcp.svg)](https://pypi.org/project/qa-mcp/)
-[![MCP SDK](https://img.shields.io/badge/mcp%20SDK-2.x-blue.svg)](https://github.com/modelcontextprotocol/python-sdk)
-[![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 [![Docker](https://img.shields.io/docker/pulls/atakanemree/qa-mcp.svg)](https://hub.docker.com/r/atakanemree/qa-mcp)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/LICENSE)
 
-**The Model Context Protocol (MCP) server for deterministic, structured, and scalable Quality Assurance.**
+English | [Türkçe](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/README.tr.md)
 
-**🇬🇧 [English](#-english)** | **🇹🇷 [Türkçe](#-türkçe)**
+QA-MCP is a [Model Context Protocol](https://modelcontextprotocol.io) server for software testing. It gives an AI assistant one test case standard and deterministic tools to design tests, check their quality, and make sense of the results.
 
-</div>
+- **Design:** test cases from acceptance criteria, OpenAPI documents and mobile risks; boundary values, pairwise combinations and device matrices that are calculated, not guessed.
+- **Control quality:** lint and score cases, find duplicates, report coverage gaps.
+- **Automate:** export skeletons for Playwright, Appium and pytest that count as skipped, not passed, until they are implemented.
+- **Analyze:** group failures by cause and tell regressions from flaky and browser-specific failures.
+- **Connect:** Jira/Xray, SonarQube and BrowserStack, each off until you enable it.
 
-> **Version 2** — built on the **mcp 2.x** SDK, with typed structured results and
-> an environment-driven setup that connects QA-MCP to your own Jira/Xray tenant.
-> Upgrading from 1.x? See [Migrating from 1.x](#-migrating-from-1x).
+It runs locally over `stdio`, needs no configuration, and opens no network connection by default.
 
----
+## Quick start
 
-# 🇬🇧 English
-
-## 📖 Overview
-
-**QA-MCP** bridges the gap between ad-hoc LLM prompts and structured software testing. It provides AI agents and MCP clients with a shared test case model, rigorous quality analysis, and powerful normalization utilities.
-
-Say goodbye to inconsistent manual QA documents. QA-MCP ensures that whether you are generating test cases from raw feature descriptions, converting Gherkin syntax, or composing complete regression suites, your test artifacts remain standardized, reusable, and perfectly aligned across your engineering teams.
-
-It works with **zero configuration** and never touches the network. Give it your Jira credentials and it additionally reads from — and, if you explicitly allow it, writes to — your own Xray project.
-
-### ✨ Key Features
-
-- **🚀 Standardized Generation:** Automatically generate high-quality, structured test cases from feature descriptions and acceptance criteria.
-- **🛠️ Smart Normalization:** Seamlessly convert Gherkin, Markdown, JSON, and plain text into the canonical QA-MCP schema.
-- **📈 Advanced Linting & Scoring:** Evaluate test cases against a shared QA schema with detailed scores, issue tracking, and improvement guidance — including rules for hardcoded credentials and non-parameterized test data.
-- **🔗 Xray Ready:** Convert standardized test cases into Xray-compatible JSON payloads, and — once a tenant is configured — read and create real Xray tests. Uses Xray Cloud's GraphQL API and Server/DC's `/rest/raven` REST API, so **test steps actually travel with the issue** instead of being dropped by the Jira issue API.
-- **📦 Suite Composition:** Compose Smoke, Sanity, Regression, E2E, Integration, and Performance suites, each with its own selection rules.
-- **📊 Coverage Reporting:** Track requirement, module, risk, and scenario coverage, and report which inputs were skipped rather than silently dropping them.
-- **🧩 Modern MCP Surface:** Typed `structuredContent` results whose schemas are generated from the result models, read-only tool annotations, display titles, resource templates, and argument completion.
-- **🏢 Enterprise Ready:** Configure everything from the environment. Credentials are validated at startup, held as secrets, and never logged. Write access is a separate, explicit opt-in.
-
-## 🚀 Quick Start
-
-### Install via PyPI
+Requires Python 3.11 or later, or Docker.
 
 ```bash
 pip install qa-mcp
-qa-mcp --version
-```
-
-### Install via uv
-
-```bash
-pip install uv
-uv pip install qa-mcp
-qa-mcp --version
-```
-
-### Run via Docker
-
-```bash
-docker pull atakanemree/qa-mcp:latest
-docker run -i --rm atakanemree/qa-mcp:latest
-```
-
-### Check your setup
-
-```bash
 qa-mcp --check-config
 ```
 
-Validates the configuration, prints exactly which tools the deployment would expose, and exits non-zero when something is wrong.
-
-## 🔌 Connecting an MCP Client
-
-Configure your preferred MCP client (e.g., Claude Desktop) to use QA-MCP.
-
-**Standard Configuration:**
+Then add the server to your MCP client's configuration:
 
 ```json
 {
   "mcpServers": {
     "qa-mcp": {
-      "command": "qa-mcp",
-      "args": []
+      "command": "qa-mcp"
     }
   }
 }
 ```
 
-**Docker Configuration:**
+With Docker, and a project mounted read-only so tools can read its reports:
 
 ```json
 {
   "mcpServers": {
     "qa-mcp": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "atakanemree/qa-mcp:latest"]
+      "args": [
+        "run", "-i", "--rm",
+        "-v", "/path/to/project:/workspace:ro",
+        "-e", "QA_MCP_WORKSPACE_DIR=/workspace",
+        "atakanemree/qa-mcp:latest"
+      ]
     }
   }
 }
 ```
 
-**With your own Jira/Xray tenant** (a stdio MCP server does not inherit your shell environment, so credentials go in the client's `env` block):
+Try asking your assistant:
 
-```json
-{
-  "mcpServers": {
-    "qa-mcp": {
-      "command": "qa-mcp",
-      "env": {
-        "QA_MCP_XRAY_ENABLED": "true",
-        "QA_MCP_XRAY_BASE_URL": "https://your-tenant.atlassian.net",
-        "QA_MCP_XRAY_AUTH_MODE": "basic",
-        "QA_MCP_XRAY_EMAIL": "qa-automation@your-company.com",
-        "QA_MCP_XRAY_API_TOKEN": "<Jira API token>",
-        "QA_MCP_XRAY_CLIENT_ID": "<Xray API Key client id>",
-        "QA_MCP_XRAY_CLIENT_SECRET": "<Xray API Key client secret>",
-        "QA_MCP_XRAY_PROJECT_KEY": "QA"
-      }
-    }
-  }
-}
-```
+> Generate test cases from `docs/openapi.yaml` and list what the document leaves undefined.
 
-On **Jira Cloud these are two different credentials**: a Jira API token for
-issues, and an Xray API Key for test steps, which Xray keeps outside Jira. On
-**Server/Data Center** one personal access token covers both. QA-MCP refuses to
-create a test whose steps it cannot import rather than silently producing an
-empty one.
+> Compare `monday.xml`, `tuesday.xml` and `today.xml`. What regressed, and what is only flaky?
 
-Full walkthrough: **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md)**.
+> Which five devices should we test on, given this usage data?
 
-## 🛠️ Public MCP Surface
-
-Tool names intentionally use underscores so strict MCP clients accept them. Every tool returns typed structured content validated against a published output schema.
+## Tools
 
 ### Tools — always available
 
+Read-only, and never on the network.
+
+**Test cases**
+
 | Tool | Purpose |
-|------|---------|
-| `testcase_generate` | Generate standardized test cases from feature text and acceptance criteria. |
-| `testcase_lint` | Analyze a single test case, returning a quality score, issues, and improvement steps. |
-| `testcase_lint_batch` | Analyze a collection of test cases and return aggregate findings. |
-| `testcase_normalize` | Normalize Gherkin, Markdown, JSON, or plain text into the QA-MCP schema. |
-| `testcase_to_xray` | Convert a single test case into an Xray-compatible JSON payload. |
-| `testcase_to_xray_batch` | Convert multiple test cases into Xray-compatible bulk payloads. |
-| `suite_compose` | Compose a Smoke, Sanity, Regression, E2E, Integration, or Performance suite. |
-| `suite_coverage_report` | Generate requirement, module, risk, and scenario coverage reports. |
-| `xray_get_mapping_template` | Get the suggested QA-MCP to Xray field mapping template. |
+|---|---|
+| `testcase_generate` | Generate cases from a feature description and acceptance criteria |
+| `testcase_from_openapi` | Derive API cases from OpenAPI 3.x or Swagger 2.0, and list what the document leaves undefined |
+| `testcase_mobile` | Generate cases for mobile risks: interruptions, updates, permissions, offline use |
+| `testcase_lint` | Score a case against the standard and explain each finding |
+| `testcase_lint_batch` | Score a collection and summarize the findings |
+| `testcase_normalize` | Convert Gherkin, Markdown, JSON or plain text to the standard |
+| `testcase_find_duplicates` | Find cases that say the same thing in different words |
+| `testcase_export` | Export to Gherkin, CSV, Markdown, or pytest, Playwright and Appium skeletons |
 
-These nine are pure functions: nothing is persisted, no external system is contacted, and repeating a call changes nothing. They are annotated read-only so clients need not gate them.
+**Test data and devices**
 
-### Tools — published once a Jira/Xray tenant is configured
+| Tool | Purpose |
+|---|---|
+| `testdata_boundary` | Compute boundary and invalid values from field constraints |
+| `testdata_pairwise` | Cover every pair of values with a small set of combinations |
+| `testdata_device_matrix` | Pick the fewest devices or browsers that represent your users |
 
-| Tool | Requires | Purpose |
-|------|----------|---------|
-| `xray_verify_connection` | `QA_MCP_XRAY_ENABLED` | Verify the credentials and report which account they belong to. |
-| `xray_get_test` | `QA_MCP_XRAY_ENABLED` | Fetch a single Xray test issue from Jira. |
-| `xray_search_tests` | `QA_MCP_XRAY_ENABLED` | Search test issues by JQL, or list a project's tests. |
-| `xray_create_test` | `QA_MCP_ENABLE_WRITE_TOOLS` | **Creates** an Xray test issue in Jira. |
+**Suites and results**
 
-The first three are read-only. `xray_create_test` is the only tool that changes anything in Jira: it is absent unless writes are explicitly enabled, it is annotated non-read-only so clients prompt for approval, and the client re-checks the flag on every call.
+| Tool | Purpose |
+|---|---|
+| `suite_compose` | Compose a smoke, sanity, regression, E2E, integration or performance suite |
+| `suite_coverage_report` | Report requirement, module, risk and scenario coverage |
+| `testrun_analyze` | Read JUnit XML or Playwright JSON: common causes, regressions, flaky and browser-specific failures |
 
-### Resources
+**Xray conversion**
 
-| URI | Purpose |
-|-----|---------|
-| `qa://standards/testcase/v1` | Canonical QA-MCP test case standard. |
-| `qa://checklists/lint-rules/v1` | Lint rules, penalties, and scoring logic. |
-| `qa://mappings/xray/v1` | Xray mapping reference documentation. |
-| `qa://examples/{quality}` | Example test cases; `good` for best practice, `bad` for anti-patterns. |
+| Tool | Purpose |
+|---|---|
+| `testcase_to_xray` | Convert a case to an Xray payload |
+| `testcase_to_xray_batch` | Convert many cases to Xray payloads |
+| `xray_get_mapping_template` | Return the field mapping template |
 
-`qa://examples/{quality}` is a resource template — clients can complete the `quality` argument.
+### Tools — published once an integration is enabled
 
-### Prompts
+**Jira/Xray** — `QA_MCP_XRAY_ENABLED`
+
+| Tool | Purpose |
+|---|---|
+| `xray_verify_connection` | Verify the credentials and the account they belong to |
+| `xray_get_test` | Fetch one Xray test |
+| `xray_search_tests` | Search tests with JQL |
+| `xray_create_test` | **Write.** Create a test, including its steps |
+| `xray_import_results` | **Write.** Import a JUnit report as a Test Execution; Xray creates a Test for each result it cannot match |
+
+The two write tools also require `QA_MCP_ENABLE_WRITE_TOOLS`.
+
+**SonarQube** — `QA_MCP_SONAR_ENABLED`
+
+| Tool | Purpose |
+|---|---|
+| `sonar_verify_connection` | Verify the token and project access |
+| `sonar_quality_gate` | Quality gate status and failed conditions |
+| `sonar_search_issues` | List open issues |
+| `sonar_coverage_gaps` | Files with the most uncovered lines |
+
+**BrowserStack** — `QA_MCP_BROWSERSTACK_ENABLED`
+
+| Tool | Purpose |
+|---|---|
+| `browserstack_list_builds` | List recent Automate or App Automate builds |
+| `browserstack_analyze_build` | Show which tests fail everywhere and which only on some devices |
+
+<details>
+<summary>Prompts and resources</summary>
 
 | Prompt | Purpose |
-|--------|---------|
-| `create-manual-test` | Guide the LLM toward structured manual test creation. |
-| `select-smoke-tests` | Assist in selecting an optimal smoke suite from an existing pool. |
-| `generate-negative-scenarios` | Guide the generation of robust negative/edge-case scenarios. |
-| `review-test-coverage` | Analyze existing test assets for coverage gaps. |
+|---|---|
+| `create-manual-test` | Write a structured manual test |
+| `select-smoke-tests` | Choose a smoke suite |
+| `generate-negative-scenarios` | Find negative and edge cases |
+| `review-test-coverage` | Look for coverage gaps |
+| `triage-test-failures` | Separate product bugs from flaky tests and environment problems |
+| `design-api-tests` | Add business rules to OpenAPI-derived tests |
 
-## ⚙️ Architecture & Configuration
+| Resource | Content |
+|---|---|
+| `qa://standards/testcase/v1` | Test case standard |
+| `qa://checklists/lint-rules/v1` | Lint rules and scoring |
+| `qa://mappings/xray/v1` | Xray field mapping |
+| `qa://examples/{quality}` | Examples: `good` or `bad` |
 
-- **Transport:** standard input/output (`stdio`).
-- **Offline by default:** the nine analysis tools never open a socket. Jira/Xray connectivity is opt-in and validated at startup.
-- **Configuration:** entirely environment-driven — no config file to fork, no code to edit.
+</details>
 
-**Most common settings:**
+## Works alongside
+
+QA-MCP does not drive browsers or devices. Run it next to a server that does:
+
+| Task | Use |
+|---|---|
+| Decide what to test, review cases, explain results | QA-MCP |
+| Drive a browser | [Playwright MCP](https://github.com/microsoft/playwright-mcp) |
+| Drive a phone or emulator | [Appium MCP](https://github.com/appium/appium-mcp) |
+| Run sessions on real devices in the cloud | [BrowserStack MCP](https://github.com/browserstack/mcp-server) |
+| Browse SonarQube rules and hotspots | [SonarQube MCP](https://github.com/SonarSource/sonarqube-mcp-server) |
+
+## Configuration
+
+Everything is set through environment variables. An MCP client usually does not pass your shell's environment on, so put them in the `env` block of its configuration.
 
 | Variable | Default | Description |
-|----------|---------|-------------|
-| `QA_MCP_LOG_LEVEL` | `INFO` | Log level; logs go to stderr. |
-| `QA_MCP_AUDIT_LOG_ENABLED` | `true` | Log every tool call (argument names only, never values). |
-| `QA_MCP_LINT_MINIMUM_SCORE` | `60` | Score a test case needs to pass. |
-| `QA_MCP_LINT_DISABLED_RULES` | `[]` | Rule ids your team does not enforce, as a JSON array. |
-| `QA_MCP_XRAY_ENABLED` | `false` | Allow QA-MCP to contact Jira/Xray. |
-| `QA_MCP_XRAY_BASE_URL` | — | Jira base URL. |
-| `QA_MCP_XRAY_DEPLOYMENT` | `cloud` | `cloud` or `server`; decides which Xray API is used. |
-| `QA_MCP_XRAY_API_TOKEN` | — | Jira API token or personal access token. |
-| `QA_MCP_XRAY_CLIENT_ID` / `_CLIENT_SECRET` | — | Xray Cloud API Key; required for test steps on Cloud. |
-| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish `xray_create_test`, which writes to Jira. |
+|---|---|---|
+| `QA_MCP_WORKSPACE_DIR` | — | The one directory tools may read reports and specifications from |
+| `QA_MCP_LINT_MINIMUM_SCORE` | `60` | Score a test case needs to pass |
+| `QA_MCP_LOG_LEVEL` | `INFO` | Log level; logs go to stderr |
+| `QA_MCP_AUDIT_LOG_ENABLED` | `true` | Log each tool call with argument names, never values |
+| `QA_MCP_XRAY_ENABLED` | `false` | Connect to Jira/Xray |
+| `QA_MCP_SONAR_ENABLED` | `false` | Connect to SonarQube |
+| `QA_MCP_BROWSERSTACK_ENABLED` | `false` | Connect to BrowserStack |
+| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish the two tools that write to Jira |
 
-Full reference — including Jira Cloud vs Server/Data Center authentication, per-tenant custom field ids, and credential handling — in **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md)** and [`.env.example`](.env.example).
+Credentials for each integration are covered in the [setup guide](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/docs/ENTERPRISE-SETUP.md), and every variable is listed in [`.env.example`](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/.env.example).
 
-## 🐳 Docker Deployment
+## Security
 
-The official image is available on Docker Hub: `atakanemree/qa-mcp`
+- **Network:** closed until an integration is enabled. An incomplete configuration stops the server at startup.
+- **Credentials:** never logged or returned in a tool result.
+- **Files:** no access until `QA_MCP_WORKSPACE_DIR` is set, and then read-only inside that directory. Symlinks that lead out of it are refused.
+- **Writes:** only to Jira, only when enabled, and marked so that clients can ask for approval.
 
-```bash
-# Verify the packaged CLI
-docker run --rm atakanemree/qa-mcp:latest --version
+## Migrating from 1.x
 
-# Run the MCP server in stdio mode
-docker run -i --rm atakanemree/qa-mcp:latest
+| Change | Action |
+|---|---|
+| Requires the mcp 2.x SDK | None; `pip install --upgrade qa-mcp` installs it and clients are unaffected |
+| Settings are prefixed with `QA_MCP_` | None; the 1.x names still work |
+| Dotted tool names such as `testcase.lint` are off | Set `QA_MCP_LEGACY_TOOL_ALIASES=true` if an old client needs them |
+| `ENABLE_WRITE_TOOLS` now has an effect | Leave it off unless QA-MCP should write to Jira |
 
-# With your own tenant configuration
-docker run -i --rm --env-file .env atakanemree/qa-mcp:latest
+## Documentation
 
-# Docker Compose usage
-docker compose up qa-mcp
-docker compose --profile dev up qa-mcp-dev
-```
+| Document | Content |
+|---|---|
+| [USAGE.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/USAGE.md) | Request examples for every tool |
+| [docs/ENTERPRISE-SETUP.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/docs/ENTERPRISE-SETUP.md) | Jira/Xray, SonarQube, BrowserStack and file access |
+| [docs/CI-CD.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/docs/CI-CD.md) | Jenkins and SonarQube analysis |
+| [docs/PUBLISHING.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/docs/PUBLISHING.md) | Release process |
+| [CONTRIBUTING.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/CONTRIBUTING.md) | Development setup |
+| [CHANGELOG.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/CHANGELOG.md) | Release history |
 
-Pass tokens through `--env-file` or your orchestrator's secret mechanism — never bake them into an image.
+## Roadmap
 
-## 🔄 Migrating from 1.x
+- **Done in v2:** typed results, Jira/Xray, SonarQube and BrowserStack integrations, OpenAPI, mobile and test run analysis.
+- **Next:** Xray test sets and test plans; choosing tests from changed files.
+- **Later:** more test management systems; an optional network transport.
 
-| Change | What to do |
-|--------|------------|
-| Requires the **mcp 2.x** SDK | `pip install --upgrade qa-mcp` pulls it in. MCP clients need no changes: the wire format is unchanged. |
-| Environment variables are namespaced (`QA_MCP_*`) | Nothing breaks — the unprefixed 1.x names (`LOG_LEVEL`, `AUDIT_LOG_ENABLED`, `ENABLE_WRITE_TOOLS`) are still accepted. The prefixed names take precedence. |
-| Dotted tool aliases (`testcase.lint`) are no longer published | Set `QA_MCP_LEGACY_TOOL_ALIASES=true` if an older client still calls them. |
-| `ENABLE_WRITE_TOOLS` is no longer inert | It now publishes a tool that writes to Jira, and is rejected at startup unless a tenant is configured. Leave it off unless you mean it. |
-| Library callers read `result[0].text` | Tool results are now returned as structured content; read the result object directly. MCP clients are unaffected. |
+## Contributing
 
-Run `qa-mcp --check-config` after upgrading — it reports exactly what your configuration exposes.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/CONTRIBUTING.md) for the development setup.
 
-## 📚 Documentation
+## License
 
-  - **[USAGE.md](USAGE.md):** Detailed usage examples and request payloads.
-  - **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md):** Connecting your own Jira/Xray tenant and quality bar.
-  - **[docs/CI-CD.md](docs/CI-CD.md):** Jenkins pipeline and SonarQube analysis setup.
-  - **[docs/MCP-2.x-MIGRATION.md](docs/MCP-2.x-MIGRATION.md):** Record of the mcp 2.x SDK migration.
-  - **[docs/PUBLISHING.md](docs/PUBLISHING.md):** Package and release publishing flow.
-  - **[CONTRIBUTING.md](CONTRIBUTING.md):** Contributor workflow and quality checks.
-  - **[CHANGELOG.md](CHANGELOG.md):** Release history.
-
-## 🗺️ Roadmap
-
-  - **Done in v2:** typed structured results on the mcp 2.x SDK, environment-driven configuration, read-only Jira/Xray integration, and a strictly gated write endpoint.
-  - **Next:** richer Xray operations (test sets, test plans, execution results) and bulk import against a live tenant.
-  - **Later:** additional QA system integrations beyond Xray, and optional network transports.
-
-## 📄 License
-
-Released under the **MIT License**. See [LICENSE](LICENSE) for details.
-
----
-
-# 🇹🇷 Türkçe
-
-## 📖 Genel Bakış
-
-**QA-MCP**, gelişigüzel LLM promptları ile yapılandırılmış yazılım testi arasındaki boşluğu kapatır. AI ajanlarına ve MCP istemcilerine ortak bir test case modeli, titiz kalite analizi ve güçlü normalizasyon araçları sunar.
-
-Tutarsız manuel QA dokümanlarına veda edin. İster ham feature açıklamasından test üretin, ister Gherkin dönüştürün, ister komple regresyon suite'i oluşturun — test varlıklarınız standart, tekrar kullanılabilir ve ekipler arasında hizalı kalır.
-
-**Hiçbir yapılandırma gerektirmeden** çalışır ve ağa hiç çıkmaz. Jira kimlik bilgilerinizi verdiğinizde ayrıca kendi Xray projenizden okur; açıkça izin verirseniz oraya yazar.
-
-### ✨ Temel Özellikler
-
-  - **🚀 Standart Üretim:** Feature metinlerinden ve kabul kriterlerinden otomatik olarak yüksek kaliteli, yapılandırılmış test case'ler üretin.
-  - **🛠️ Akıllı Normalizasyon:** Gherkin, Markdown, JSON ve düz metinleri standart QA-MCP şemasına sorunsuz dönüştürün.
-  - **📈 Gelişmiş Linting ve Skorlama:** Test senaryolarını ortak kalite şemasına göre değerlendirin; hardcoded credential ve parametrik olmayan test verisi kuralları dahil detaylı skor, hata ve iyileştirme adımları alın.
-  - **🔗 Xray Entegrasyonu:** Standart test case'leri Xray uyumlu JSON payload'larına dönüştürün; tenant bağlıysa gerçek Xray test'leri okuyup oluşturun. Xray Cloud'da GraphQL, Server/DC'de `/rest/raven` REST API'si kullanılır — böylece **test adımları issue ile birlikte gider**, Jira issue API'sinde olduğu gibi düşmez.
-  - **📦 Suite Yönetimi:** Smoke, Sanity, Regression, E2E, Integration ve Performance suitlerini, her biri kendi seçim kurallarıyla oluşturun.
-  - **📊 Kapsam Raporlama:** Gereksinim, modül, risk ve senaryo kapsamını izleyin; standarda uymayan girdiler sessizce atılmaz, raporlanır.
-  - **🧩 Güncel MCP Yüzeyi:** Şemaları sonuç modellerinden üretilen tipli `structuredContent`, read-only tool annotation'ları, görünen adlar, resource template ve argüman tamamlama.
-  - **🏢 Kurumsal Kullanıma Hazır:** Her şey ortam değişkeniyle yapılandırılır. Kimlik bilgileri başlangıçta doğrulanır, sır olarak tutulur, hiçbir yere loglanmaz. Yazma erişimi ayrı ve bilinçli bir tercihtir.
-
-## 🚀 Hızlı Başlangıç
-
-### PyPI üzerinden kurulum
-
-```bash
-pip install qa-mcp
-qa-mcp --version
-```
-
-### uv ile kurulum
-
-```bash
-pip install uv
-uv pip install qa-mcp
-qa-mcp --version
-```
-
-### Docker ile çalıştırma
-
-```bash
-docker pull atakanemree/qa-mcp:latest
-docker run -i --rm atakanemree/qa-mcp:latest
-```
-
-### Kurulumu doğrulama
-
-```bash
-qa-mcp --check-config
-```
-
-Yapılandırmayı doğrular, hangi tool'ların yayınlanacağını yazdırır ve bir sorun varsa sıfırdan farklı kodla çıkar.
-
-## 🔌 MCP İstemcisine Bağlanma
-
-Tercih ettiğiniz MCP istemcisini (örn. Claude Desktop) QA-MCP kullanacak şekilde yapılandırın.
-
-**Standart yapılandırma:**
-
-```json
-{
-  "mcpServers": {
-    "qa-mcp": {
-      "command": "qa-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-**Kendi Jira/Xray tenant'ınızla:**
-
-```json
-{
-  "mcpServers": {
-    "qa-mcp": {
-      "command": "qa-mcp",
-      "env": {
-        "QA_MCP_XRAY_ENABLED": "true",
-        "QA_MCP_XRAY_BASE_URL": "https://sirketiniz.atlassian.net",
-        "QA_MCP_XRAY_AUTH_MODE": "basic",
-        "QA_MCP_XRAY_EMAIL": "qa-automation@sirketiniz.com",
-        "QA_MCP_XRAY_API_TOKEN": "<Jira API token>",
-        "QA_MCP_XRAY_CLIENT_ID": "<Xray API Key client id>",
-        "QA_MCP_XRAY_CLIENT_SECRET": "<Xray API Key client secret>",
-        "QA_MCP_XRAY_PROJECT_KEY": "QA"
-      }
-    }
-  }
-}
-```
-
-**Jira Cloud'da bunlar iki ayrı kimliktir:** issue'lar için Jira API token'ı,
-test adımları için Xray API Key. Xray, adımları Jira'nın dışında tutar.
-**Server/Data Center'da** tek bir personal access token ikisini de karşılar.
-QA-MCP, adımlarını aktaramayacağı bir test'i sessizce boş oluşturmak yerine
-reddeder.
-
-stdio MCP sunucusu shell ortamınızı miras almaz; kimlik bilgileri istemcinin
-`env` bloğuna yazılır.
-
-Adım adım kurulum: **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md)**.
-
-## 🛠️ Public MCP Yüzeyi
-
-Tool adları katı MCP istemcileriyle uyum için bilerek underscore (`_`) kullanır. Her tool, yayınlanmış bir çıktı şemasına karşı doğrulanmış tipli yapısal içerik döner.
-
-### Tool'lar — her zaman mevcut
-
-| Tool | Amaç |
-|------|------|
-| `testcase_generate` | Feature metni ve kabul kriterlerinden standart test case üretir. |
-| `testcase_lint` | Tek bir test case'i analiz eder; kalite skoru, hatalar ve iyileştirme adımları döner. |
-| `testcase_lint_batch` | Test case koleksiyonunu analiz eder ve toplu bulgular döner. |
-| `testcase_normalize` | Gherkin, Markdown, JSON veya düz metni QA-MCP şemasına çevirir. |
-| `testcase_to_xray` | Tek test case'i Xray uyumlu JSON payload'ına dönüştürür. |
-| `testcase_to_xray_batch` | Birden fazla test case'i toplu Xray payload'ına dönüştürür. |
-| `suite_compose` | Smoke, Sanity, Regression, E2E, Integration veya Performance suite oluşturur. |
-| `suite_coverage_report` | Gereksinim, modül, risk ve senaryo kapsam raporları üretir. |
-| `xray_get_mapping_template` | Önerilen QA-MCP → Xray alan eşleme şablonunu döner. |
-
-Bu dokuz tool saf fonksiyondur: hiçbir şey kalıcılaştırmaz, dış sisteme çıkmaz, tekrar çağrılması bir şey değiştirmez. Read-only işaretlidirler, istemciler onay sormak zorunda kalmaz.
-
-### Tool'lar — Jira/Xray tenant bağlandığında yayınlanır
-
-| Tool | Gereksinim | Amaç |
-|------|-----------|------|
-| `xray_verify_connection` | `QA_MCP_XRAY_ENABLED` | Kimlik bilgilerini doğrular, hangi hesaba ait olduğunu bildirir. |
-| `xray_get_test` | `QA_MCP_XRAY_ENABLED` | Jira'dan tek bir Xray test issue'sunu getirir. |
-| `xray_search_tests` | `QA_MCP_XRAY_ENABLED` | JQL ile test arar veya projedeki testleri listeler. |
-| `xray_create_test` | `QA_MCP_ENABLE_WRITE_TOOLS` | Jira'da Xray test issue'su **oluşturur**. |
-
-İlk üçü salt okunurdur. Jira'da değişiklik yapan tek tool `xray_create_test`'tir: yazma açıkça etkinleştirilmedikçe hiç yayınlanmaz, read-only olmayan olarak işaretlidir (istemciler onay ister) ve istemci her çağrıda bayrağı yeniden kontrol eder.
-
-### Resource'lar (Kaynaklar)
-
-| URI | Amaç |
-|-----|------|
-| `qa://standards/testcase/v1` | Kanonik QA-MCP test case standardı. |
-| `qa://checklists/lint-rules/v1` | Lint kuralları, cezalar ve puanlama mantığı. |
-| `qa://mappings/xray/v1` | Xray eşleme referans dokümantasyonu. |
-| `qa://examples/{quality}` | Örnek test case'ler; `good` iyi örnekler, `bad` anti-pattern'ler. |
-
-`qa://examples/{quality}` bir resource template'tir — istemciler `quality` argümanını tamamlayabilir.
-
-### Prompt'lar
-
-| Prompt | Amaç |
-|--------|------|
-| `create-manual-test` | LLM'i yapılandırılmış manuel test oluşturmaya yönlendirir. |
-| `select-smoke-tests` | Mevcut havuzdan optimal smoke suite seçmeye yardım eder. |
-| `generate-negative-scenarios` | Sağlam negatif/edge-case senaryo üretimini yönlendirir. |
-| `review-test-coverage` | Mevcut test varlıklarını kapsam boşlukları için analiz eder. |
-
-## ⚙️ Mimari ve Yapılandırma
-
-  - **Transport:** standart girdi/çıktı (`stdio`).
-  - **Varsayılan olarak çevrimdışı:** dokuz analiz tool'u hiç soket açmaz. Jira/Xray bağlantısı opsiyoneldir ve başlangıçta doğrulanır.
-  - **Yapılandırma:** tamamen ortam değişkeni tabanlı — fork edilecek config dosyası, düzenlenecek kod yok.
-
-**En sık kullanılan ayarlar:**
-
-| Değişken | Varsayılan | Açıklama |
-|----------|-----------|----------|
-| `QA_MCP_LOG_LEVEL` | `INFO` | Log seviyesi; loglar stderr'e gider. |
-| `QA_MCP_AUDIT_LOG_ENABLED` | `true` | Her tool çağrısını loglar (yalnızca argüman adları, değerleri asla). |
-| `QA_MCP_LINT_MINIMUM_SCORE` | `60` | Test case'in geçmesi için gereken skor. |
-| `QA_MCP_LINT_DISABLED_RULES` | `[]` | Ekibinizin uygulamadığı kural id'leri (JSON dizi). |
-| `QA_MCP_XRAY_ENABLED` | `false` | Jira/Xray bağlantısına izin verir. |
-| `QA_MCP_XRAY_BASE_URL` | — | Jira temel adresi. |
-| `QA_MCP_XRAY_DEPLOYMENT` | `cloud` | `cloud` veya `server`; hangi Xray API'sinin kullanılacağını belirler. |
-| `QA_MCP_XRAY_API_TOKEN` | — | Jira API token veya personal access token. |
-| `QA_MCP_XRAY_CLIENT_ID` / `_CLIENT_SECRET` | — | Xray Cloud API Key; Cloud'da test adımları için gerekli. |
-| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Jira'ya yazan `xray_create_test` tool'unu yayınlar. |
-
-Tam referans — Jira Cloud ve Server/Data Center kimlik doğrulama farkları, tenant'a özel custom field id'leri ve kimlik bilgisi yönetimi dahil — **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md)** ve [`.env.example`](.env.example) dosyalarındadır.
-
-## 🐳 Docker Dağıtımı
-
-Resmî imaj Docker Hub'da: `atakanemree/qa-mcp`
-
-```bash
-# Paketlenmiş CLI'yı doğrula
-docker run --rm atakanemree/qa-mcp:latest --version
-
-# MCP server'ı stdio modunda çalıştır
-docker run -i --rm atakanemree/qa-mcp:latest
-
-# Kendi tenant yapılandırmanızla
-docker run -i --rm --env-file .env atakanemree/qa-mcp:latest
-
-# Docker Compose kullanımı
-docker compose up qa-mcp
-docker compose --profile dev up qa-mcp-dev
-```
-
-Token'ları `--env-file` ile veya orkestratörünüzün secret mekanizmasıyla geçirin — imaja gömmeyin.
-
-## 🔄 1.x'ten Geçiş
-
-| Değişiklik | Ne yapmalı |
-|-----------|-----------|
-| **mcp 2.x** SDK gerekir | `pip install --upgrade qa-mcp` gerekeni kurar. MCP istemcilerinde değişiklik gerekmez: wire formatı aynıdır. |
-| Ortam değişkenleri `QA_MCP_*` öneki aldı | Hiçbir şey kırılmaz — 1.x'teki öneksiz adlar (`LOG_LEVEL`, `AUDIT_LOG_ENABLED`, `ENABLE_WRITE_TOOLS`) hâlâ kabul edilir. Önekli adlar önceliklidir. |
-| Noktalı tool alias'ları (`testcase.lint`) artık yayınlanmıyor | Eski bir istemci hâlâ çağırıyorsa `QA_MCP_LEGACY_TOOL_ALIASES=true` ayarlayın. |
-| `ENABLE_WRITE_TOOLS` artık atıl değil | Jira'ya yazan bir tool yayınlar ve tenant yapılandırılmamışsa başlangıçta reddedilir. Bilinçli değilseniz kapalı bırakın. |
-| Kütüphane olarak `result[0].text` okuyan kod | Tool sonuçları artık yapısal içerik olarak döner; sonuç nesnesini doğrudan okuyun. MCP istemcileri etkilenmez. |
-
-Yükselttikten sonra `qa-mcp --check-config` çalıştırın — yapılandırmanızın tam olarak neyi yayınladığını bildirir.
-
-## 📚 Dokümantasyon
-
-  - **[USAGE.md](USAGE.md):** Detaylı kullanım örnekleri ve request payload'ları.
-  - **[docs/ENTERPRISE-SETUP.md](docs/ENTERPRISE-SETUP.md):** Kendi Jira/Xray tenant'ınızı ve kalite eşiğinizi bağlama.
-  - **[docs/CI-CD.md](docs/CI-CD.md):** Jenkins pipeline ve SonarQube analiz kurulumu.
-  - **[docs/MCP-2.x-MIGRATION.md](docs/MCP-2.x-MIGRATION.md):** mcp 2.x SDK geçişinin kaydı.
-  - **[docs/PUBLISHING.md](docs/PUBLISHING.md):** Paket ve release yayın süreci.
-  - **[CONTRIBUTING.md](CONTRIBUTING.md):** Katkı akışı ve kalite kontrolleri.
-  - **[CHANGELOG.md](CHANGELOG.md):** Sürüm geçmişi.
-
-## 🗺️ Yol Haritası
-
-  - **v2'de tamamlandı:** mcp 2.x SDK üzerinde tipli yapısal sonuçlar, ortam değişkeni tabanlı yapılandırma, salt okunur Jira/Xray entegrasyonu ve sıkı kilitli bir yazma uç noktası.
-  - **Sırada:** daha zengin Xray işlemleri (test set, test plan, koşum sonuçları) ve canlı tenant'a toplu import.
-  - **Daha sonra:** Xray dışındaki QA sistemleri için entegrasyonlar ve opsiyonel ağ transport'ları.
-
-## 📄 Lisans
-
-**MIT License** ile yayınlanmıştır. Ayrıntılar için [LICENSE](LICENSE) dosyasına göz atabilirsiniz.
+[MIT](https://github.com/Atakan-Emre/McpTestGenerator/blob/main/LICENSE) © Atakan Emre

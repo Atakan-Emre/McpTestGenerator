@@ -1,8 +1,8 @@
 # Enterprise setup
 
-QA-MCP runs with no configuration at all: the nine analysis tools are pure
-functions that never touch the network. This guide is for connecting it to your
-own Jira/Xray tenant and holding it to your own quality standard.
+QA-MCP runs with no configuration at all: the analysis tools change
+nothing and never touch the network. This guide is for connecting it to your
+own Jira/Xray tenant and SonarQube, and holding it to your own quality standard.
 
 Everything is environment-driven. There is no config file to fork and no code to
 edit.
@@ -33,7 +33,7 @@ qa-mcp --check-config
 }
 ```
 
-Nine tools, five resources, four prompts. Nothing leaves the process.
+Seventeen tools, five resources, six prompts. Nothing leaves the process.
 
 ---
 
@@ -45,7 +45,7 @@ the answer depends on how QA-MCP is launched:
 
 | Launched by | Put the credentials in |
 | --- | --- |
-| An MCP client (Claude Desktop, Cursor, …) | the client config's `env` block — see [§6](#6-client-configuration) |
+| An MCP client (Cursor, VS Code, …) | the client config's `env` block — see [§6](#6-client-configuration) |
 | Docker | `--env-file .env`, or your orchestrator's secrets |
 | systemd / a shell | real environment variables, or `.env` in the working directory |
 
@@ -175,9 +175,13 @@ by default:
 QA_MCP_ENABLE_WRITE_TOOLS=true
 ```
 
-This publishes one additional tool, `xray_create_test`, annotated as
-non-read-only so clients prompt for approval. It takes the payload
-`testcase_to_xray` produced.
+This publishes two additional tools, annotated as non-read-only so clients
+prompt for approval:
+
+- `xray_create_test` takes the payload `testcase_to_xray` produced.
+- `xray_import_results` imports a JUnit report as a Test Execution. Xray matches
+  each result to an existing Test and **creates a new Test for every one it
+  cannot match**, so try it against a sandbox project first.
 
 Two guards sit behind it:
 
@@ -217,9 +221,9 @@ it. Setting both to contradictory values is rejected.
 
 ## 6. Client configuration
 
-### Claude Desktop
+### Desktop clients
 
-`~/.claude/claude_desktop_config.json`:
+In the client's MCP configuration file:
 
 ```json
 {
@@ -251,6 +255,85 @@ never bake it into an image.
 
 ---
 
+## 7. Connect SonarQube
+
+Independent of Jira: enable either, both, or neither. Everything here is
+read-only.
+
+```bash
+QA_MCP_SONAR_ENABLED=true
+QA_MCP_SONAR_DEPLOYMENT=server            # or 'cloud' for SonarQube Cloud
+QA_MCP_SONAR_BASE_URL=https://sonar.your-company.com
+QA_MCP_SONAR_TOKEN=<user token>
+QA_MCP_SONAR_PROJECT_KEY=<project key>
+```
+
+- Create a **user** token (My Account → Security) for an account with *Browse*
+  on the project. A project or global *analysis* token can only submit scans.
+- SonarQube Server **10.2 or later** is required. Branch and pull request
+  arguments need an edition that analyses them; Community Build does not.
+- Call `sonar_verify_connection` first. It checks the token and whether the
+  default project is readable.
+
+A typical flow: `sonar_coverage_gaps` finds the untested files,
+`testcase_generate` drafts cases for that module, `testcase_lint` scores them,
+and `testcase_to_xray` prepares them for Jira.
+
+`sonar_coverage_gaps` reports `coverage_reported: false` when the analysis
+imported no coverage report. An empty file list means "fully covered" only when
+that flag is true.
+
+---
+
+## 8. Connect BrowserStack
+
+Read-only, and independent of the other integrations.
+
+```bash
+QA_MCP_BROWSERSTACK_ENABLED=true
+QA_MCP_BROWSERSTACK_USERNAME=<username>
+QA_MCP_BROWSERSTACK_ACCESS_KEY=<access key>
+QA_MCP_BROWSERSTACK_REGION=us             # or eu, uk, in, au
+```
+
+Both credentials are on the BrowserStack account settings page. Call
+`browserstack_list_builds` to check them, then pass a `build_id` to
+`browserstack_analyze_build`. Use `product: "app_automate"` for native apps.
+
+Tests are matched by session name, so name each session after its test and mark
+it passed or failed; BrowserStack leaves unmarked sessions as `done`, and they
+are reported separately rather than counted as passed. Video, log and public
+session links are left out of the output because they open without a login.
+
+---
+
+## 9. Let tools read files
+
+`testrun_analyze`, `testcase_from_openapi` and `xray_import_results` take either
+the content or a path. A path keeps a large report out of the model's context,
+but it is the model that chooses it, so file access is off until you name one
+directory:
+
+```bash
+QA_MCP_WORKSPACE_DIR=/path/to/project
+```
+
+Only that directory is readable; `..`, absolute paths and symlinks that lead out
+of it are refused. Nothing is ever written. Do not point it at your home
+directory. With Docker, mount the project read-only:
+
+```bash
+docker run -i --rm -v "$PWD:/workspace:ro" \
+  -e QA_MCP_WORKSPACE_DIR=/workspace atakanemree/qa-mcp:latest
+```
+
+For `testrun_analyze`, each entry is one run, oldest first. A directory of JUnit
+files counts as a single run, which is what Surefire and Gradle produce. For
+Playwright, prefer its JSON report (`--reporter=json`): the JUnit one does not
+say which tests passed only on retry.
+
+---
+
 ## Credential handling
 
 - Tokens are held as `SecretStr`: they do not appear in `repr()`, in
@@ -259,7 +342,9 @@ never bake it into an image.
   values.
 - Jira errors quote the status, method and path plus an actionable hint; they
   never echo the Authorization header.
-- `QA_MCP_XRAY_VERIFY_TLS=false` exists for an internal CA in a test
+- SonarQube issues carry the committer's email address; `sonar_search_issues`
+  drops it.
+- `QA_MCP_XRAY_VERIFY_TLS=false` (and its `SONAR` counterpart) exists for an internal CA in a test
   environment. Do not use it in production.
 
 The `.env` file is git-ignored. `.env.example` carries no real values.
@@ -273,7 +358,8 @@ The `.env` file is git-ignored. `.env.example` carries no real values.
 | `QA_MCP_LOG_LEVEL` | `INFO` | Log level; logs go to stderr |
 | `QA_MCP_AUDIT_LOG_ENABLED` | `true` | Log every tool call |
 | `QA_MCP_LEGACY_TOOL_ALIASES` | `false` | Also publish the pre-1.0.3 dotted tool names |
-| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish `xray_create_test` |
+| `QA_MCP_ENABLE_WRITE_TOOLS` | `false` | Publish `xray_create_test` and `xray_import_results` |
+| `QA_MCP_WORKSPACE_DIR` | — | Directory tools may read files from; unset means none |
 | `QA_MCP_LINT_MINIMUM_SCORE` | `60` | Score required to pass |
 | `QA_MCP_LINT_STRICT_MINIMUM_SCORE` | `75` | Score required in strict mode |
 | `QA_MCP_LINT_MAX_STEPS` | `15` | Steps beyond which a case is flagged |
@@ -294,6 +380,21 @@ The `.env` file is git-ignored. `.env.example` carries no real values.
 | `QA_MCP_XRAY_TIMEOUT_SECONDS` | `30` | Per-request timeout |
 | `QA_MCP_XRAY_MAX_RETRIES` | `2` | Connection retries |
 | `QA_MCP_XRAY_VERIFY_TLS` | `true` | TLS verification |
+| `QA_MCP_SONAR_ENABLED` | `false` | Allow QA-MCP to read from SonarQube |
+| `QA_MCP_SONAR_DEPLOYMENT` | `server` | `server` or `cloud` |
+| `QA_MCP_SONAR_BASE_URL` | — | SonarQube base URL |
+| `QA_MCP_SONAR_TOKEN` | — | User token |
+| `QA_MCP_SONAR_PROJECT_KEY` | — | Default project key |
+| `QA_MCP_SONAR_TIMEOUT_SECONDS` | `30` | Per-request timeout |
+| `QA_MCP_SONAR_MAX_RETRIES` | `2` | Connection retries |
+| `QA_MCP_SONAR_VERIFY_TLS` | `true` | TLS verification |
+| `QA_MCP_BROWSERSTACK_ENABLED` | `false` | Allow QA-MCP to read from BrowserStack |
+| `QA_MCP_BROWSERSTACK_USERNAME` | — | Username |
+| `QA_MCP_BROWSERSTACK_ACCESS_KEY` | — | Access key |
+| `QA_MCP_BROWSERSTACK_REGION` | `us` | `us`, `eu`, `uk`, `in` or `au` |
+| `QA_MCP_BROWSERSTACK_TIMEOUT_SECONDS` | `30` | Per-request timeout |
+| `QA_MCP_BROWSERSTACK_MAX_RETRIES` | `2` | Connection retries |
+| `QA_MCP_BROWSERSTACK_VERIFY_TLS` | `true` | TLS verification |
 
 QA-MCP 1.x read `LOG_LEVEL`, `AUDIT_LOG_ENABLED` and `ENABLE_WRITE_TOOLS`
 without the prefix. Those spellings are still accepted so an existing

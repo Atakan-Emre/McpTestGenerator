@@ -1,6 +1,7 @@
 # Migrating QA-MCP to the mcp 2.x SDK
 
-Status: **done in 2.0.0**. QA-MCP now pins `mcp>=2.1.0,<3.0.0`.
+Status: **done in 2.0.0**. The floor has since moved to `mcp>=2.2.0`, the first
+2.x release without known vulnerabilities.
 
 This is kept as the record of what changed and why, for anyone reading the
 2.0.0 diff or migrating their own server. Everything below was verified by
@@ -168,7 +169,7 @@ mcp.add_tool(testcase_lint, name="testcase.lint")   # verified: accepted
 
 Confirm whether the aliases should still appear in `list_tools` (they would) or
 whether they should be dropped at the same time — 1.0.3 introduced them purely
-for Claude Desktop compatibility.
+for compatibility with strict clients.
 
 ---
 

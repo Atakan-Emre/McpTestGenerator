@@ -8,6 +8,7 @@ never reach a log or a tool result.
 
 import base64
 import json
+import logging
 
 import httpx
 import pytest
@@ -35,35 +36,6 @@ def fresh_token_cache():
     reset_token_cache()
 
 
-@pytest.fixture(autouse=True)
-def fresh_settings():
-    """Read the environment per test.
-
-    `get_settings()` is cached for the life of the process, which is what a
-    server wants and what a test must not inherit from the test before it.
-    """
-    from qa_mcp.config import get_settings
-
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
-
-
-@pytest.fixture(autouse=True)
-def restore_tool_registry():
-    """Undo tool registrations a test performs.
-
-    The server is a module-level singleton, so registering optional tools
-    mutates state every later test would otherwise see.
-    """
-    from qa_mcp.server import mcp
-
-    before = {tool.name for tool in mcp._tool_manager.list_tools()}
-    yield
-    for name in {tool.name for tool in mcp._tool_manager.list_tools()} - before:
-        mcp.remove_tool(name)
-
-
 @pytest.fixture
 def tenant_env(monkeypatch):
     """A fully configured tenant."""
@@ -87,11 +59,11 @@ def _ok_handler(request: httpx.Request) -> httpx.Response:
                 "active": True,
             },
         )
-    if request.url.path.endswith("/search"):
+    if request.url.path.endswith("/rest/api/3/search/jql"):
         return httpx.Response(
             200,
             json={
-                "total": 1,
+                "isLast": True,
                 "issues": [
                     {
                         "key": "QA-1",
@@ -170,6 +142,33 @@ class TestConfigurationValidation:
 
         with pytest.raises(ValueError, match="cannot be looser"):
             LintSettings()
+
+
+class TestLogging:
+    @pytest.fixture(autouse=True)
+    def restore_logging(self):
+        root, client = logging.getLogger(), logging.getLogger("httpx")
+        before = (root.level, root.handlers[:], client.level)
+        # configure_logging closes the handlers it replaces; keep pytest's out of reach.
+        root.handlers = [logging.NullHandler()]
+        yield
+        root.level, root.handlers, client.level = before
+        logging.getLogger().manager._clear_cache()
+
+    def test_the_configured_level_applies_over_the_sdk_handler(self, monkeypatch):
+        """Regression: the SDK's own root handler turned basicConfig into a no-op."""
+        from qa_mcp.server import configure_logging
+
+        monkeypatch.setenv("QA_MCP_LOG_LEVEL", "ERROR")
+        configure_logging(Settings())
+        assert logging.getLogger().level == logging.ERROR
+
+    def test_request_urls_are_not_logged(self):
+        """They carry argument values, which the audit log promises to omit."""
+        from qa_mcp.server import configure_logging
+
+        configure_logging(Settings())
+        assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
 
 
 class TestCredentialHandling:
@@ -275,6 +274,94 @@ class TestXrayClient:
 
         assert excinfo.value.status_code == 401
         assert "QA_MCP_XRAY_AUTH_MODE" in str(excinfo.value)
+
+
+class TestSearchEndpoint:
+    """Jira Cloud answers the old /search with 410 Gone; Server has only that one."""
+
+    def _search(self, monkeypatch, deployment, payload):
+        monkeypatch.setenv("QA_MCP_XRAY_DEPLOYMENT", deployment)
+        paths = []
+
+        def handler(request):
+            paths.append(request.url.path)
+            return httpx.Response(200, json=payload)
+
+        with XrayClient(Settings(), transport=_mock_transport(handler)) as client:
+            return client.search_tests(), paths
+
+    def test_cloud_uses_the_replacement(self, tenant_env, monkeypatch):
+        payload = {"issues": [{"key": "QA-1"}], "nextPageToken": "more"}
+        result, paths = self._search(monkeypatch, "cloud", payload)
+        assert paths == ["/rest/api/3/search/jql"]
+        assert result["total"] is None, "a partial page must not pass for the total"
+
+    def test_server_keeps_the_original(self, tenant_env, monkeypatch):
+        result, paths = self._search(monkeypatch, "server", {"issues": [], "total": 7})
+        assert paths == ["/rest/api/3/search"]
+        assert result["total"] == 7
+
+
+class TestResultImport:
+    REPORT = b'<testsuite><testcase classname="a" name="b"/></testsuite>'
+
+    def _import(self, handler, report=REPORT, **kwargs):
+        with XrayClient(Settings(), transport=_mock_transport(handler)) as client:
+            return client.import_results(report, **kwargs)
+
+    def test_it_is_refused_while_writes_are_off(self, tenant_env):
+        with pytest.raises(XrayError, match="QA_MCP_ENABLE_WRITE_TOOLS"):
+            self._import(_ok_handler)
+
+    def test_cloud_import(self, tenant_env, monkeypatch):
+        monkeypatch.setenv("QA_MCP_ENABLE_WRITE_TOOLS", "true")
+        monkeypatch.setenv("QA_MCP_XRAY_CLIENT_ID", "id")
+        monkeypatch.setenv("QA_MCP_XRAY_CLIENT_SECRET", "secret")
+        seen = []
+
+        def handler(request):
+            if request.url.path.endswith("/authenticate"):
+                return httpx.Response(200, json="cloud-token")
+            seen.append(request)
+            return httpx.Response(200, json={"id": "1", "key": "QA-9"})
+
+        result = self._import(handler, test_plan_key="QA-5")
+
+        assert result["test_execution_key"] == "QA-9"
+        assert result["tests_in_report"] == 1
+        assert seen[0].url.host == "xray.cloud.getxray.app"
+        assert seen[0].url.path == "/api/v2/import/execution/junit"
+        assert dict(seen[0].url.params) == {"projectKey": "QA", "testPlanKey": "QA-5"}
+        assert seen[0].headers["Content-Type"] == "text/xml"
+        assert seen[0].headers["Authorization"] == "Bearer cloud-token"
+        assert seen[0].content == self.REPORT
+
+    def test_server_import_is_multipart(self, tenant_env, monkeypatch):
+        monkeypatch.setenv("QA_MCP_ENABLE_WRITE_TOOLS", "true")
+        monkeypatch.setenv("QA_MCP_XRAY_DEPLOYMENT", "server")
+        monkeypatch.setenv("QA_MCP_XRAY_API_VERSION", "2")
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, json={"testExecIssue": {"key": "QA-9"}})
+
+        result = self._import(handler, test_execution_key="QA-9")
+
+        assert result["test_execution_key"] == "QA-9"
+        assert seen[0].url.path == "/rest/raven/2.0/import/execution/junit"
+        assert seen[0].headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert b'name="file"' in seen[0].content
+
+    @pytest.mark.parametrize("report", [b"<testsuite/>", b"<html/>", b"not xml"])
+    def test_an_unusable_report_never_reaches_xray(self, tenant_env, monkeypatch, report):
+        monkeypatch.setenv("QA_MCP_ENABLE_WRITE_TOOLS", "true")
+
+        def handler(request):  # pragma: no cover - must not be called
+            raise AssertionError("request sent")
+
+        with pytest.raises((XrayError, ValueError)):
+            self._import(handler, report=report)
 
 
 class TestWriteGating:

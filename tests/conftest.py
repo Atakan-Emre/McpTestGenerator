@@ -129,3 +129,32 @@ async def mcp_session():
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings():
+    """Read the environment per test.
+
+    `get_settings()` is cached for the life of the process, which is what a
+    server wants and what a test must not inherit from the test before it.
+    """
+    from qa_mcp.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def restore_tool_registry():
+    """Undo tool registrations a test performs.
+
+    The server is a module-level singleton, so registering optional tools
+    mutates state every later test would otherwise see.
+    """
+    from qa_mcp.server import mcp
+
+    before = {tool.name for tool in mcp._tool_manager.list_tools()}
+    yield
+    for name in {tool.name for tool in mcp._tool_manager.list_tools()} - before:
+        mcp.remove_tool(name)

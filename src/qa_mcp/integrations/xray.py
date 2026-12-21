@@ -41,9 +41,11 @@ from typing import Any
 import httpx
 
 from qa_mcp.config import Settings, get_settings
+from qa_mcp.core.errors import QAError
+from qa_mcp.core.junit import parse_run
 
 
-class XrayError(RuntimeError):
+class XrayError(QAError, RuntimeError):
     """A Jira/Xray request failed.
 
     Carries enough context to act on - status, method, path and a short body
@@ -180,7 +182,6 @@ class XrayClient:
         return {
             "Authorization": authorization,
             "Accept": "application/json",
-            "Content-Type": "application/json",
         }
 
     def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -420,7 +421,9 @@ class XrayClient:
 
         payload = self._request(
             "POST",
-            "/search",
+            # Jira Cloud removed /search and answers it with 410 Gone; Server and
+            # Data Center never got its replacement.
+            "/search/jql" if xray.is_cloud else "/search",
             json={
                 "jql": jql,
                 "maxResults": max(1, min(max_results, 100)),
@@ -428,9 +431,13 @@ class XrayClient:
             },
         )
         issues = payload.get("issues", [])
+        total = payload.get("total")
+        if total is None and not payload.get("nextPageToken"):
+            total = len(issues)  # the only page, so the count is exact
         return {
             "jql": jql,
-            "total": payload.get("total", len(issues)),
+            # The Cloud endpoint reports no total; null says "more than returned".
+            "total": total,
             "returned": len(issues),
             "tests": [_summarize_issue(issue) for issue in issues],
         }
@@ -573,6 +580,97 @@ class XrayClient:
             "api_used": api_used,
             "warnings": warnings,
         }
+
+    def import_results(
+        self,
+        report: bytes,
+        project_key: str | None = None,
+        test_execution_key: str | None = None,
+        test_plan_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Import a JUnit report as a Test Execution.
+
+        Gated behind ``QA_MCP_ENABLE_WRITE_TOOLS``. Without
+        ``test_execution_key`` Xray creates a new Test Execution, and it creates
+        a Test for every result it cannot match to an existing one.
+        """
+        self._require_writes("xray_import_results")
+        # Parsed before sending: Xray answers a malformed report with a vague
+        # error, and an empty one with an empty execution.
+        count = len(parse_run([report]).tests)
+        if not count:
+            raise XrayError("Raporda test sonucu yok; içe aktarma yapılmadı.")
+
+        xray = self.settings.xray
+        key = project_key or xray.project_key
+        if not key and not test_execution_key:
+            raise XrayError(
+                "project_key veya test_execution_key gerekli. Varsayılan için "
+                "QA_MCP_XRAY_PROJECT_KEY ayarlayın."
+            )
+        params = {
+            name: value
+            for name, value in (
+                ("projectKey", key),
+                ("testExecKey", test_execution_key),
+                ("testPlanKey", test_plan_key),
+            )
+            if value
+        }
+
+        if xray.is_cloud:
+            payload = self._cloud_import(report, params)
+        else:
+            payload = self._raven_request(
+                "POST",
+                "/import/execution/junit",
+                params=params,
+                files={"file": ("junit.xml", report, "text/xml")},
+                # Jira refuses multipart posts without this as cross-site forgery.
+                headers={"X-Atlassian-Token": "no-check"},
+            )
+
+        # Server/DC nests the issue; Cloud returns it at the top level.
+        execution = payload.get("testExecIssue") or payload
+        issue_key = execution.get("key")
+        return {
+            "imported": True,
+            "test_execution_key": issue_key,
+            "url": f"{xray.base_url}/browse/{issue_key}" if issue_key else None,
+            "tests_in_report": count,
+            "warnings": []
+            if issue_key
+            else ["Xray bir Test Execution anahtarı döndürmedi; sonucu Jira'da doğrulayın."],
+        }
+
+    def _cloud_import(self, report: bytes, params: dict[str, str]) -> dict[str, Any]:
+        path = "/api/v2/import/execution/junit"
+        try:
+            response = self._cloud().post(
+                path,
+                params=params,
+                content=report,
+                headers={
+                    "Authorization": f"Bearer {self._cloud_authorization()}",
+                    "Content-Type": "text/xml",
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise XrayError(f"Xray Cloud'a bağlanılamadı: {exc}", method="POST", path=path) from exc
+        if not response.is_success:
+            raise XrayError(
+                f"Xray Cloud içe aktarmayı reddetti (HTTP {response.status_code}): "
+                f"{response.text[:200]}",
+                status_code=response.status_code,
+                method="POST",
+                path=path,
+                body_excerpt=response.text[:300],
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
 
     def _post_step(self, key: str, step: dict[str, str], known_path: str | None) -> str:
         """Post one step, discovering which spelling this Xray serves.

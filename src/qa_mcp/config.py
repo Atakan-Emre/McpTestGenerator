@@ -2,7 +2,7 @@
 Runtime configuration.
 
 Everything an organisation needs to change in order to run QA-MCP against its
-own Jira/Xray tenant and its own QA standard is settable from the environment.
+own Jira/Xray tenant, SonarQube and QA standard is settable from the environment.
 Nothing here is read at import time by the tools themselves: they take a
 ``Settings`` instance, so tests and multi-tenant callers can build their own.
 
@@ -13,6 +13,7 @@ then environment variable, then ``.env``, then the default below.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
@@ -171,6 +172,124 @@ class XraySettings(BaseSettings):
         return bool(self.enabled and self.base_url and self.api_token)
 
 
+class SonarSettings(BaseSettings):
+    """Connection details for a SonarQube instance. Read-only.
+
+    Same contract as ``XraySettings``: off by default, secrets held as
+    ``SecretStr``, and an incomplete configuration fails at startup.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="QA_MCP_SONAR_",
+        env_file=".env",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    enabled: bool = Field(
+        False,
+        description="Allow QA-MCP to read from SonarQube. Off by default.",
+    )
+    deployment: Deployment = Field(
+        "server",
+        description="'server' for SonarQube Server/Community Build, 'cloud' for SonarQube Cloud",
+    )
+    base_url: str | None = Field(
+        None,
+        description="e.g. https://sonar.acme.com or https://sonarcloud.io",
+    )
+    token: SecretStr | None = Field(
+        None,
+        description="User token; an analysis token cannot read results",
+    )
+    project_key: str | None = Field(None, description="Default SonarQube project key")
+    timeout_seconds: float = Field(30.0, gt=0, le=300)
+    verify_tls: bool = Field(True, description="Disable only for an internal CA in testing")
+    max_retries: int = Field(2, ge=0, le=10)
+
+    @field_validator("base_url")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str | None) -> str | None:
+        return value.rstrip("/") if value else value
+
+    @model_validator(mode="after")
+    def _check_credentials(self) -> SonarSettings:
+        if not self.enabled:
+            return self
+
+        missing: list[str] = []
+        if not self.base_url:
+            missing.append("QA_MCP_SONAR_BASE_URL")
+        if not self.token:
+            missing.append("QA_MCP_SONAR_TOKEN")
+
+        if missing:
+            raise ValueError(
+                "QA_MCP_SONAR_ENABLED is true but "
+                f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set. "
+                "Set them, or leave QA_MCP_SONAR_ENABLED unset."
+            )
+        return self
+
+    @property
+    def is_cloud(self) -> bool:
+        return self.deployment == "cloud"
+
+    @property
+    def is_configured(self) -> bool:
+        """True when the instance is switched on and usable."""
+        return bool(self.enabled and self.base_url and self.token)
+
+
+class BrowserStackSettings(BaseSettings):
+    """Credentials for reading BrowserStack results. Read-only, off by default."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="QA_MCP_BROWSERSTACK_",
+        env_file=".env",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    enabled: bool = Field(
+        False,
+        description="Allow QA-MCP to read from BrowserStack. Off by default.",
+    )
+    username: str | None = Field(None, description="Automation username from account settings")
+    access_key: SecretStr | None = Field(None, description="Access key from account settings")
+    region: Literal["us", "eu", "uk", "in", "au"] = Field(
+        "us", description="Where the account keeps its data; 'us' is the default grid"
+    )
+    timeout_seconds: float = Field(30.0, gt=0, le=300)
+    verify_tls: bool = Field(True, description="Disable only for an internal CA in testing")
+    max_retries: int = Field(2, ge=0, le=10)
+
+    @model_validator(mode="after")
+    def _check_credentials(self) -> BrowserStackSettings:
+        if not self.enabled:
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("QA_MCP_BROWSERSTACK_USERNAME", self.username),
+                ("QA_MCP_BROWSERSTACK_ACCESS_KEY", self.access_key),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(
+                "QA_MCP_BROWSERSTACK_ENABLED is true but "
+                f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set. "
+                "Set them, or leave QA_MCP_BROWSERSTACK_ENABLED unset."
+            )
+        return self
+
+    @property
+    def is_configured(self) -> bool:
+        """True when the account is switched on and usable."""
+        return bool(self.enabled and self.username and self.access_key)
+
+
 class LintSettings(BaseSettings):
     """Thresholds an organisation may want to hold itself to.
 
@@ -227,7 +346,7 @@ class Settings(BaseSettings):
     )
 
     # The unprefixed spellings are what QA-MCP 1.x read. Accepting them keeps an
-    # existing docker-compose or Claude Desktop config working instead of
+    # existing docker-compose or client config working instead of
     # silently ignoring it; the prefixed names are the documented ones.
     log_level: LogLevel = Field(
         "INFO",
@@ -256,8 +375,31 @@ class Settings(BaseSettings):
         ),
     )
 
+    workspace_dir: Path | None = Field(
+        None,
+        description=(
+            "Directory tools may read reports and OpenAPI documents from. "
+            "Unset means no file access."
+        ),
+    )
+
     lint: LintSettings = Field(default_factory=LintSettings)
     xray: XraySettings = Field(default_factory=XraySettings)
+    sonar: SonarSettings = Field(default_factory=SonarSettings)
+    browserstack: BrowserStackSettings = Field(default_factory=BrowserStackSettings)
+
+    @field_validator("workspace_dir", mode="before")
+    @classmethod
+    def _blank_workspace_is_unset(cls, value: Any) -> Any:
+        """Path("") is the current directory, which nobody chose to expose."""
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("workspace_dir")
+    @classmethod
+    def _workspace_exists(cls, value: Path | None) -> Path | None:
+        if value is not None and not value.is_dir():
+            raise ValueError(f"QA_MCP_WORKSPACE_DIR is not a directory: {value}")
+        return value
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -282,6 +424,7 @@ class Settings(BaseSettings):
             "audit_log_enabled": self.audit_log_enabled,
             "write_tools_enabled": self.enable_write_tools,
             "legacy_tool_aliases": self.legacy_tool_aliases,
+            "workspace_dir": str(self.workspace_dir) if self.workspace_dir else None,
             "lint": {
                 "minimum_score": self.lint.minimum_score,
                 "strict_minimum_score": self.lint.strict_minimum_score,
@@ -301,6 +444,20 @@ class Settings(BaseSettings):
                 # Deliberately never the token itself.
                 "credentials": "set" if self.xray.api_token else "unset",
                 "xray_api_key": "set" if self.xray.client_secret else "unset",
+            },
+            "sonar": {
+                "enabled": self.sonar.enabled,
+                "configured": self.sonar.is_configured,
+                "base_url": self.sonar.base_url,
+                "deployment": self.sonar.deployment,
+                "project_key": self.sonar.project_key,
+                "credentials": "set" if self.sonar.token else "unset",
+            },
+            "browserstack": {
+                "enabled": self.browserstack.enabled,
+                "configured": self.browserstack.is_configured,
+                "region": self.browserstack.region,
+                "credentials": "set" if self.browserstack.access_key else "unset",
             },
         }
 

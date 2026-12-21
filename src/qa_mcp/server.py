@@ -9,22 +9,24 @@ signature and each output schema from the Pydantic result model, so the schemas
 cannot drift from the code that produces them. The behaviour itself lives in
 ``qa_mcp.tools``, which imports nothing from MCP.
 
-What the server exposes depends on configuration. The nine analysis tools are
-always available and never touch the network. The Jira/Xray tools appear only
-once a tenant is configured, and the one that writes appears only when writes
-have been explicitly enabled.
+What the server exposes depends on configuration. The analysis tools are
+always available and never touch the network. The Jira/Xray and SonarQube tools
+appear only once that system is configured, and the one that writes appears only
+when writes have been explicitly enabled.
 """
 
 import argparse
 import asyncio
+import functools
 import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, TypeVar, cast
 
 from mcp.server.extension import CallNext, Extension, HandlerResult
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import (
     CallToolRequestParams,
     Completion,
@@ -34,24 +36,42 @@ from mcp.types import (
     ResourceTemplateReference,
     ToolAnnotations,
 )
+from pydantic import BaseModel, ConfigDict, Field
 
 from qa_mcp import __version__
 from qa_mcp.config import Settings, get_settings, reload_settings
+from qa_mcp.core.errors import InvalidInputError, QAError
 from qa_mcp.core.results import (
+    BoundaryResult,
+    BrowserStackBuildAnalysis,
+    BrowserStackBuildsResult,
     CoverageReportResult,
+    DeviceMatrixResult,
+    DuplicatesResult,
+    ExportResult,
     GenerateResult,
     LintBatchResult,
     LintResult,
+    MobileTestCasesResult,
     NormalizeResult,
+    OpenApiGenerateResult,
+    PairwiseResult,
+    RunAnalysisResult,
+    SonarConnectionStatus,
+    SonarCoverageGapsResult,
+    SonarIssueSearchResult,
+    SonarQualityGateResult,
     SuiteCompositionResult,
     XrayBatchResult,
     XrayConnectionStatus,
     XrayConversionResult,
     XrayCreateResult,
+    XrayImportResult,
     XrayMappingTemplate,
     XraySearchResult,
     XrayTestSummary,
 )
+from qa_mcp.core.workspace import read_file
 from qa_mcp.prompts.templates import PROMPT_REGISTRY
 from qa_mcp.resources.standards import (
     get_bad_examples,
@@ -61,9 +81,15 @@ from qa_mcp.resources.standards import (
     get_xray_mapping,
 )
 from qa_mcp.tools.compose import compose_suite, coverage_report
+from qa_mcp.tools.duplicates import find_duplicates
+from qa_mcp.tools.export import export_testcases
 from qa_mcp.tools.generate import generate_testcase
 from qa_mcp.tools.lint import lint_batch, lint_testcase
+from qa_mcp.tools.mobile import device_matrix, mobile_testcases
 from qa_mcp.tools.normalize import normalize_testcase
+from qa_mcp.tools.openapi import generate_from_openapi
+from qa_mcp.tools.testdata import boundary_values, pairwise
+from qa_mcp.tools.testrun import analyze_runs
 from qa_mcp.tools.to_xray import (
     convert_batch_to_xray,
     convert_to_xray,
@@ -78,7 +104,57 @@ PromptFactory = Callable[..., dict[str, Any]]
 RiskLevel = Literal["low", "medium", "high", "critical"]
 TestType = Literal["Manual", "Automated", "Generic"]
 SourceFormat = Literal["auto", "markdown", "gherkin", "json", "plain"]
+HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+ExportFormat = Literal[
+    "gherkin", "csv", "markdown", "pytest", "playwright", "playwright-python", "appium"
+]
+MobilePlatform = Literal["android", "ios"]
+MobileFeature = Literal[
+    "offline",
+    "camera",
+    "location",
+    "notifications",
+    "deep_links",
+    "biometrics",
+    "payments",
+    "forms",
+]
+BrowserStackProduct = Literal["automate", "app_automate"]
+SonarSeverity = Literal["BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"]
+SonarSoftwareQuality = Literal["SECURITY", "RELIABILITY", "MAINTAINABILITY"]
 SuiteTarget = Literal["smoke", "sanity", "regression", "e2e", "integration", "performance"]
+
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class FieldDefinition(BaseModel):
+    """One input field for boundary value analysis."""
+
+    # A misspelt constraint would otherwise silently mean "no constraint".
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    type: Literal["integer", "number", "string", "date", "boolean", "enum"]
+    minimum: float | str | None = Field(None, description="Alt sınır; date için YYYY-AA-GG")
+    maximum: float | str | None = Field(None, description="Üst sınır; date için YYYY-AA-GG")
+    min_length: int | None = Field(None, ge=0)
+    max_length: int | None = Field(None, ge=0)
+    allowed_values: list[Any] | None = Field(None, description="enum için izin verilen değerler")
+    step: float | None = Field(None, gt=0, description="En küçük artış, örn. para için 0.01")
+    required: bool = True
+
+
+class DeviceUsage(BaseModel):
+    """One device or browser from the product's own analytics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    platform: str = Field(description="örn. android, ios; web için tarayıcı adı")
+    os_version: str = Field(description="örn. 14 veya 17.2; web için tarayıcı sürümü")
+    usage: float = Field(ge=0, description="Kullanım yüzdesi veya kullanıcı sayısı")
+
 
 # Values the qa://examples/{quality} template accepts.
 EXAMPLE_QUALITIES = ("good", "bad")
@@ -112,7 +188,7 @@ READ_ONLY = ToolAnnotations(
     openWorldHint=False,
 )
 
-# Jira reads leave the tenant untouched but do reach an external system.
+# Jira, SonarQube and BrowserStack reads change nothing but do reach an external system.
 REMOTE_READ = ToolAnnotations(
     readOnlyHint=True,
     destructiveHint=False,
@@ -200,10 +276,42 @@ mcp: MCPServer = MCPServer(
     instructions=(
         "QA-MCP standardizes manual test cases. Generate test cases from acceptance "
         "criteria, lint them against a shared quality standard, normalize Gherkin/"
-        "Markdown/JSON into the canonical schema, compose suites, and convert to Xray."
+        "Markdown/JSON into the canonical schema, compose suites, and convert to Xray. "
+        "It also derives API tests from OpenAPI, designs boundary and pairwise test data, "
+        "finds duplicate cases, covers mobile-specific risks, picks a device matrix, and "
+        "analyzes JUnit and Playwright results for regressions and flaky tests. "
+        "It does not drive browsers or devices; use a Playwright or Appium server for that. "
+        "Pass large reports and specifications as a file path rather than as text."
     ),
     extensions=[AuditExtension()],
 )
+
+
+def _reporting_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Let the caller read the message of an anticipated failure.
+
+    The runtime replaces the text of everything but its own ``ToolError`` with a
+    generic one, which would hide advice such as which setting is missing.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except QAError as exc:
+            raise ToolError(str(exc)) from exc
+
+    return wrapper
+
+
+def tool(*, title: str, annotations: ToolAnnotations) -> Callable[[F], F]:
+    """Publish a function as a tool, leaving the function itself unchanged."""
+
+    def register(fn: F) -> F:
+        mcp.add_tool(_reporting_errors(fn), title=title, annotations=annotations)
+        return fn
+
+    return register
 
 
 # ==============================================================================
@@ -211,7 +319,7 @@ mcp: MCPServer = MCPServer(
 # ==============================================================================
 
 
-@mcp.tool(title="Test Case Üret", annotations=READ_ONLY)
+@tool(title="Test Case Üret", annotations=READ_ONLY)
 def testcase_generate(
     feature: str,
     acceptance_criteria: list[str],
@@ -233,7 +341,7 @@ def testcase_generate(
     )
 
 
-@mcp.tool(title="Test Case Kalite Analizi", annotations=READ_ONLY)
+@tool(title="Test Case Kalite Analizi", annotations=READ_ONLY)
 def testcase_lint(
     testcase: dict[str, Any],
     include_improvement_plan: bool = True,
@@ -249,7 +357,7 @@ def testcase_lint(
     )
 
 
-@mcp.tool(title="Toplu Kalite Analizi", annotations=READ_ONLY)
+@tool(title="Toplu Kalite Analizi", annotations=READ_ONLY)
 def testcase_lint_batch(
     testcases: list[dict[str, Any]],
     strict_mode: bool = False,
@@ -260,7 +368,7 @@ def testcase_lint_batch(
     )
 
 
-@mcp.tool(title="Test Case Normalleştir", annotations=READ_ONLY)
+@tool(title="Test Case Normalleştir", annotations=READ_ONLY)
 def testcase_normalize(
     input_data: str | dict[str, Any],
     source_format: SourceFormat = "auto",
@@ -271,12 +379,153 @@ def testcase_normalize(
     )
 
 
+@tool(title="OpenAPI'dan Test Üret", annotations=READ_ONLY)
+def testcase_from_openapi(
+    spec: Annotated[
+        str | dict[str, Any],
+        Field(description="QA_MCP_WORKSPACE_DIR içindeki dosya yolu veya dokümanın kendisi"),
+    ],
+    path_prefix: str | None = None,
+    methods: list[HttpMethod] | None = None,
+    tags: list[str] | None = None,
+    include_negative: bool = True,
+    max_testcases: int = 50,
+) -> OpenApiGenerateResult:
+    """OpenAPI 3.x / Swagger 2.0 dokümanından API test case'leri üretir.
+
+    Her uç nokta için geçerli istek, eksik alan, sınır değer, geçersiz değer ve
+    yetki senaryolarını çıkarır. İş kurallarını bilmez; onları siz ekleyin.
+    """
+    return OpenApiGenerateResult.model_validate(
+        generate_from_openapi(
+            spec=spec,
+            workspace=get_settings().workspace_dir,
+            path_prefix=path_prefix,
+            methods=list(methods) if methods else None,
+            tags=tags,
+            include_negative=include_negative,
+            max_testcases=max_testcases,
+        )
+    )
+
+
+@tool(title="Mobil Test Üret", annotations=READ_ONLY)
+def testcase_mobile(
+    app_name: str,
+    features: Annotated[
+        list[MobileFeature] | None, Field(description="Uygulamanın kullandığı özellikler")
+    ] = None,
+    platforms: list[MobilePlatform] | None = None,
+) -> MobileTestCasesResult:
+    """Mobile özgü riskler için test case üretir: kesinti, güncelleme, izin, çevrimdışı vb."""
+    return MobileTestCasesResult.model_validate(
+        mobile_testcases(
+            app_name=app_name,
+            features=cast("list[str] | None", features),
+            platforms=cast("list[str] | None", platforms),
+        )
+    )
+
+
+@tool(title="Kopya Testleri Bul", annotations=READ_ONLY)
+def testcase_find_duplicates(
+    testcases: list[dict[str, Any]],
+    threshold: Annotated[float, Field(gt=0, le=1)] = 0.85,
+) -> DuplicatesResult:
+    """Aynı şeyi test eden, neredeyse aynı test case çiftlerini bulur."""
+    return DuplicatesResult.model_validate(
+        find_duplicates(testcases=testcases, threshold=threshold)
+    )
+
+
+@tool(title="Test Case Dışa Aktar", annotations=READ_ONLY)
+def testcase_export(testcases: list[dict[str, Any]], target: ExportFormat) -> ExportResult:
+    """Test case'leri Gherkin, CSV, Markdown veya pytest/Playwright iskeletine çevirir.
+
+    Kod iskeletleri çalıştırıldığında geçti sayılmaz; adımların doldurulması gerekir.
+    """
+    return ExportResult.model_validate(export_testcases(testcases=testcases, target=target))
+
+
+# ==============================================================================
+# Tools - test data design
+# ==============================================================================
+
+
+@tool(title="Sınır Değer Analizi", annotations=READ_ONLY)
+def testdata_boundary(fields: list[FieldDefinition]) -> BoundaryResult:
+    """Alan kısıtlarından sınır ve geçersiz test değerlerini hesaplar."""
+    return BoundaryResult.model_validate(boundary_values([field.model_dump() for field in fields]))
+
+
+@tool(title="Pairwise Kombinasyon", annotations=READ_ONLY)
+def testdata_pairwise(
+    parameters: Annotated[
+        dict[str, list[Any]],
+        Field(description='Örn. {"browser": ["Chrome", "Safari"], "os": ["macOS", "Windows"]}'),
+    ],
+    forbidden: Annotated[
+        list[dict[str, Any]] | None,
+        Field(description='İmkânsız kombinasyonlar, örn. [{"browser": "Safari", "os": "Windows"}]'),
+    ] = None,
+) -> PairwiseResult:
+    """Her değer ikilisini en az bir kez içeren küçük bir kombinasyon kümesi hesaplar."""
+    return PairwiseResult.model_validate(pairwise(parameters=parameters, forbidden=forbidden))
+
+
+@tool(title="Cihaz Matrisi", annotations=READ_ONLY)
+def testdata_device_matrix(
+    devices: Annotated[list[DeviceUsage], Field(min_length=1, max_length=500)],
+    target_coverage: Annotated[float, Field(gt=0, le=100)] = 80,
+    max_devices: Annotated[int | None, Field(ge=1)] = None,
+) -> DeviceMatrixResult:
+    """Kullanım verisinden, test edilecek en küçük cihaz veya tarayıcı kümesini seçer.
+
+    Her platform ve yaygın her sürüm temsil edilir, kalanı kullanım oranı belirler.
+    Kullanım değerlerini uydurmayın; kullanıcının analitik verisini isteyin.
+    """
+    return DeviceMatrixResult.model_validate(
+        device_matrix(
+            devices=[d.model_dump() for d in devices],
+            target_coverage=target_coverage,
+            max_devices=max_devices,
+        )
+    )
+
+
+# ==============================================================================
+# Tools - test results
+# ==============================================================================
+
+
+@tool(title="Test Sonuçlarını Analiz Et", annotations=READ_ONLY)
+def testrun_analyze(
+    runs: Annotated[
+        list[str],
+        Field(
+            description="En eskiden en yeniye, her koşum için bir öğe: QA_MCP_WORKSPACE_DIR "
+            "içindeki JUnit XML veya Playwright JSON dosyası, JUnit dizini ya da rapor metni"
+        ),
+    ],
+    max_items: int = 20,
+) -> RunAnalysisResult:
+    """Test sonuçlarından ortak hata nedenlerini, regresyonları ve flaky testleri bulur.
+
+    JUnit XML üreten her araçla (pytest, Surefire, Jest, Cypress, Appium) ve
+    Playwright ile çalışır. Playwright için --reporter=json tercih edin: hangi
+    tarayıcıda kaldığını ve retry sonrası geçen testleri yalnızca o gösterir.
+    """
+    return RunAnalysisResult.model_validate(
+        analyze_runs(runs=runs, workspace=get_settings().workspace_dir, max_items=max_items)
+    )
+
+
 # ==============================================================================
 # Tools - Xray conversion
 # ==============================================================================
 
 
-@mcp.tool(title="Xray Formatına Dönüştür", annotations=READ_ONLY)
+@tool(title="Xray Formatına Dönüştür", annotations=READ_ONLY)
 def testcase_to_xray(
     testcase: dict[str, Any],
     project_key: str | None = None,
@@ -292,7 +541,7 @@ def testcase_to_xray(
     settings = get_settings()
     key = project_key or settings.xray.project_key
     if not key:
-        raise ValueError(
+        raise InvalidInputError(
             "project_key gerekli. Argüman olarak verin veya QA_MCP_XRAY_PROJECT_KEY ayarlayın."
         )
 
@@ -307,7 +556,7 @@ def testcase_to_xray(
     )
 
 
-@mcp.tool(title="Toplu Xray Dönüşümü", annotations=READ_ONLY)
+@tool(title="Toplu Xray Dönüşümü", annotations=READ_ONLY)
 def testcase_to_xray_batch(
     testcases: list[dict[str, Any]],
     project_key: str | None = None,
@@ -317,7 +566,7 @@ def testcase_to_xray_batch(
     settings = get_settings()
     key = project_key or settings.xray.project_key
     if not key:
-        raise ValueError(
+        raise InvalidInputError(
             "project_key gerekli. Argüman olarak verin veya QA_MCP_XRAY_PROJECT_KEY ayarlayın."
         )
 
@@ -331,7 +580,7 @@ def testcase_to_xray_batch(
     )
 
 
-@mcp.tool(title="Xray Alan Eşleme Şablonu", annotations=READ_ONLY)
+@tool(title="Xray Alan Eşleme Şablonu", annotations=READ_ONLY)
 def xray_get_mapping_template() -> XrayMappingTemplate:
     """Xray alan eşleme şablonunu döner."""
     return XrayMappingTemplate.model_validate(get_xray_field_mapping_template())
@@ -342,7 +591,7 @@ def xray_get_mapping_template() -> XrayMappingTemplate:
 # ==============================================================================
 
 
-@mcp.tool(title="Test Suite Oluştur", annotations=READ_ONLY)
+@tool(title="Test Suite Oluştur", annotations=READ_ONLY)
 def suite_compose(
     testcases: list[dict[str, Any]],
     target: SuiteTarget,
@@ -360,7 +609,7 @@ def suite_compose(
     )
 
 
-@mcp.tool(title="Kapsam Raporu", annotations=READ_ONLY)
+@tool(title="Kapsam Raporu", annotations=READ_ONLY)
 def suite_coverage_report(
     testcases: list[dict[str, Any]],
     requirements: list[str] | None = None,
@@ -425,6 +674,146 @@ def xray_create_test(xray_payload: dict[str, Any]) -> XrayCreateResult:
         return XrayCreateResult.model_validate(client.create_test(xray_payload))
 
 
+def xray_import_results(
+    report: str,
+    project_key: str | None = None,
+    test_execution_key: str | None = None,
+    test_plan_key: str | None = None,
+) -> XrayImportResult:
+    """JUnit XML sonuçlarını Xray'e Test Execution olarak AKTARIR.
+
+    report, QA_MCP_WORKSPACE_DIR içindeki bir dosya yolu veya XML metnidir.
+    test_execution_key verilmezse yeni bir Test Execution açılır. Xray, mevcut
+    bir Test ile eşleştiremediği her sonuç için yeni bir Test OLUŞTURUR.
+    """
+    if report.lstrip().startswith("<"):
+        content = report.strip().encode("utf-8")
+    else:
+        content = read_file(report, get_settings().workspace_dir)
+    with _xray_client() as client:
+        return XrayImportResult.model_validate(
+            client.import_results(
+                content,
+                project_key=project_key,
+                test_execution_key=test_execution_key,
+                test_plan_key=test_plan_key,
+            )
+        )
+
+
+# ==============================================================================
+# Tools - SonarQube (registered only when configured)
+# ==============================================================================
+
+
+def _sonar_client() -> Any:
+    """Build a client for the configured instance, imported lazily as above."""
+    from qa_mcp.integrations.sonar import SonarClient
+
+    return SonarClient(get_settings())
+
+
+def sonar_verify_connection() -> SonarConnectionStatus:
+    """SonarQube bağlantısını, token'ı ve varsayılan projeye erişimi doğrular."""
+    with _sonar_client() as client:
+        return SonarConnectionStatus.model_validate(client.verify_connection())
+
+
+def sonar_quality_gate(
+    project_key: str | None = None,
+    branch: str | None = None,
+    pull_request: str | None = None,
+) -> SonarQualityGateResult:
+    """Projenin quality gate durumunu ve başarısız koşulları döner.
+
+    branch ve pull_request birlikte verilemez.
+    """
+    with _sonar_client() as client:
+        return SonarQualityGateResult.model_validate(
+            client.quality_gate(project_key=project_key, branch=branch, pull_request=pull_request)
+        )
+
+
+def sonar_search_issues(
+    project_key: str | None = None,
+    severities: list[SonarSeverity] | None = None,
+    software_qualities: list[SonarSoftwareQuality] | None = None,
+    branch: str | None = None,
+    pull_request: str | None = None,
+    max_results: int = 50,
+) -> SonarIssueSearchResult:
+    """Projedeki açık SonarQube bulgularını listeler.
+
+    Security Hotspot'lar dahil değildir; SonarQube onları ayrı tutar.
+    """
+    with _sonar_client() as client:
+        return SonarIssueSearchResult.model_validate(
+            client.search_issues(
+                project_key=project_key,
+                severities=severities,
+                software_qualities=software_qualities,
+                branch=branch,
+                pull_request=pull_request,
+                max_results=max_results,
+            )
+        )
+
+
+def sonar_coverage_gaps(
+    project_key: str | None = None,
+    branch: str | None = None,
+    max_results: int = 20,
+) -> SonarCoverageGapsResult:
+    """Testlerin kapsamadığı satırı en çok olan dosyaları döner.
+
+    Hangi modül için test case yazılacağına karar verirken kullanın.
+    """
+    with _sonar_client() as client:
+        return SonarCoverageGapsResult.model_validate(
+            client.coverage_gaps(project_key=project_key, branch=branch, max_results=max_results)
+        )
+
+
+# ==============================================================================
+# Tools - BrowserStack (registered only when configured)
+# ==============================================================================
+
+
+def _browserstack_client() -> Any:
+    """Build a client for the configured account, imported lazily as above."""
+    from qa_mcp.integrations.browserstack import BrowserStackClient
+
+    return BrowserStackClient(get_settings())
+
+
+def browserstack_list_builds(
+    product: BrowserStackProduct = "automate",
+    max_results: int = 10,
+) -> BrowserStackBuildsResult:
+    """Son BrowserStack build'lerini listeler. Mobil uygulama testleri için app_automate."""
+    with _browserstack_client() as client:
+        return BrowserStackBuildsResult.model_validate(
+            client.list_builds(product=product, max_results=max_results)
+        )
+
+
+def browserstack_analyze_build(
+    build_id: str,
+    product: BrowserStackProduct = "automate",
+    max_items: int = 20,
+) -> BrowserStackBuildAnalysis:
+    """Build'deki hataların tüm cihazlarda mı, yalnızca bazılarında mı olduğunu gösterir."""
+    with _browserstack_client() as client:
+        return BrowserStackBuildAnalysis.model_validate(
+            client.analyze_build(build_id=build_id, product=product, max_items=max_items)
+        )
+
+
+# ==============================================================================
+# Conditional registration
+# ==============================================================================
+
+
 def register_optional_tools(settings: Settings | None = None) -> list[str]:
     """Register the tools whose availability depends on configuration.
 
@@ -444,7 +833,7 @@ def register_optional_tools(settings: Settings | None = None) -> list[str]:
         """
         if name in existing:
             return
-        mcp.add_tool(fn, name=name, title=title, annotations=annotations)
+        mcp.add_tool(_reporting_errors(fn), name=name, title=title, annotations=annotations)
         existing.add(name)
         registered.append(name)
 
@@ -458,6 +847,21 @@ def register_optional_tools(settings: Settings | None = None) -> list[str]:
 
         if settings.enable_write_tools:
             _add(xray_create_test, "xray_create_test", "Xray Testi Oluştur", REMOTE_WRITE)
+            _add(xray_import_results, "xray_import_results", "Xray'e Sonuç Aktar", REMOTE_WRITE)
+
+    if settings.sonar.is_configured:
+        sonar_tools: tuple[tuple[Callable[..., Any], str], ...] = (
+            (sonar_verify_connection, "SonarQube Bağlantısını Doğrula"),
+            (sonar_quality_gate, "Quality Gate Durumu"),
+            (sonar_search_issues, "SonarQube Bulgularını Ara"),
+            (sonar_coverage_gaps, "Kapsam Boşlukları"),
+        )
+        for sonar_tool, title in sonar_tools:
+            _add(sonar_tool, sonar_tool.__name__, title, REMOTE_READ)
+
+    if settings.browserstack.is_configured:
+        _add(browserstack_list_builds, "browserstack_list_builds", "Build Listesi", REMOTE_READ)
+        _add(browserstack_analyze_build, "browserstack_analyze_build", "Build Analizi", REMOTE_READ)
 
     if settings.legacy_tool_aliases:
         analysis_tools: dict[str, Callable[..., Any]] = {
@@ -626,6 +1030,20 @@ def review_test_coverage(testcases: str | None = None, requirements: str | None 
     )["prompt"]
 
 
+@mcp.prompt(name="triage-test-failures", title="Test Hatalarını Sınıflandır")
+def triage_test_failures(runs: str | None = None) -> str:
+    """Kalan testleri regresyon, flaky ve ortam sorunu olarak ayırma şablonu."""
+    return cast(PromptFactory, PROMPT_REGISTRY["triage-test-failures"])(
+        runs=_parse_list_argument(runs)
+    )["prompt"]
+
+
+@mcp.prompt(name="design-api-tests", title="API Testi Tasarla")
+def design_api_tests(spec: str | None = None) -> str:
+    """OpenAPI dokümanından iş kurallarını da kapsayan API testi tasarlama şablonu."""
+    return cast(PromptFactory, PROMPT_REGISTRY["design-api-tests"])(spec=spec)["prompt"]
+
+
 # ==============================================================================
 # Completion
 # ==============================================================================
@@ -664,7 +1082,15 @@ def configure_logging(settings: Settings) -> None:
     logging.basicConfig(
         level=getattr(logging, settings.log_level),
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        # Building MCPServer already installed a root handler, which would make
+        # this call a no-op and QA_MCP_LOG_LEVEL ineffective.
+        force=True,
     )
+    # httpx logs full URLs at INFO, which would put argument values in the log.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # The SDK logs tool error messages at INFO, and those can quote an argument.
+    # Crashes are logged at ERROR and still appear.
+    logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
 
 
 def main() -> None:
