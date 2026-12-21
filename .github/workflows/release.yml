@@ -77,6 +77,9 @@ jobs:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.VERSION }}
           format: spdx-json
           output-file: sbom.spdx.json
+          # The github-release job attaches it. Left on, this step also tries to
+          # when the release already exists, and fails: this job cannot write.
+          upload-release-assets: false
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v4
