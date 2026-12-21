@@ -7,6 +7,7 @@ Appium and the MCP servers built for it.
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
@@ -376,6 +377,7 @@ def mobile_testcases(
 
 def _build(app: str, check: _Check, platforms: list[str]) -> TestCase:
     return TestCase(
+        id=f"TC-{uuid.uuid4().hex[:8].upper()}",
         title=check.title,
         description=f"{app} mobil uygulaması: {check.expected}.",
         module="mobile",

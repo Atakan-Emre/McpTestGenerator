@@ -58,6 +58,8 @@ class TestRun:
     __test__ = False
 
     tests: dict[str, TestOutcome] = field(default_factory=dict)
+    # Results whose name another result of the run already had.
+    repeated: int = 0
 
     def count(self, *outcomes: Outcome) -> int:
         return sum(1 for test in self.tests.values() if test.outcome in outcomes)
@@ -65,27 +67,55 @@ class TestRun:
 
 def parse_run(documents: list[bytes]) -> TestRun:
     """Parse the report files of a single run."""
-    return collect(result for document in documents for result in parse_document(document))
+    return collect(parse_document(document) for document in documents)
 
 
-def collect(results: Iterable[TestOutcome]) -> TestRun:
-    """Build a run, folding repeated results of one test together."""
+def encode_text(report: str) -> bytes:
+    """Encode a report given as text.
+
+    The declaration goes: it names the encoding of the file the text came from,
+    which is not what the bytes returned here are in.
+    """
+    text = report.lstrip("\ufeff \t\r\n")
+    if text.startswith("<?xml"):
+        text = text.partition("?>")[2]
+    return text.strip().encode("utf-8")
+
+
+def collect(documents: Iterable[list[TestOutcome]]) -> TestRun:
+    """Build a run, numbering the results that share a name.
+
+    A repeated name is a retry in one report and another data set in the next,
+    and nothing tells them apart. Folding them could hide a failure behind a
+    later pass, so each stays a result of its own.
+    """
     run = TestRun()
-    for result in results:
-        seen = run.tests.get(result.key)
-        run.tests[result.key] = _merge_retry(seen, result) if seen else result
+    count: dict[str, int] = {}
+    for results in documents:
+        earlier = set(run.tests)
+        for result in results:
+            key = result.key
+            if any(_is_copy(run.tests[k], result) for k in _numbered(key, count) if k in earlier):
+                continue
+            count[key] = count.get(key, 0) + 1
+            if count[key] > 1:
+                result.test_id += f" #{count[key]}"
+                run.repeated += 1
+            run.tests[result.key] = result
     return run
 
 
-def _merge_retry(first: TestOutcome, second: TestOutcome) -> TestOutcome:
-    """The same test twice in one run is a retry; the last attempt decides."""
-    second.duration += first.duration
-    second.flaked = (
-        first.flaked
-        or second.flaked
-        or {first.outcome in FAILING, second.outcome in FAILING} == {True, False}
+def _numbered(key: str, count: dict[str, int]) -> list[str]:
+    return [key if n == 1 else f"{key} #{n}" for n in range(1, count.get(key, 0) + 1)]
+
+
+def _is_copy(first: TestOutcome, second: TestOutcome) -> bool:
+    """Some runners also write a summary file repeating every result."""
+    return first.duration > 0 and (first.duration, first.outcome, first.message) == (
+        second.duration,
+        second.outcome,
+        second.message,
     )
-    return second
 
 
 def parse_document(document: bytes) -> list[TestOutcome]:

@@ -43,6 +43,14 @@ import httpx
 from qa_mcp.config import Settings, get_settings
 from qa_mcp.core.errors import QAError
 from qa_mcp.core.junit import parse_run
+from qa_mcp.integrations.transport import build_transport
+
+_RAISE_TIMEOUT = "QA_MCP_XRAY_TIMEOUT_SECONDS değerini artırmayı deneyin."
+# A write that timed out may have gone through, and repeating it makes a second one.
+_MAYBE_DONE = (
+    "İşlem tamamlanmış olabilir: tekrar denemeden önce Jira'da kontrol edin. Süreyi "
+    "QA_MCP_XRAY_TIMEOUT_SECONDS ile artırabilirsiniz."
+)
 
 
 class XrayError(QAError, RuntimeError):
@@ -144,7 +152,9 @@ class XrayClient:
             timeout=xray.timeout_seconds,
             verify=xray.verify_tls,
             transport=transport
-            or httpx.HTTPTransport(retries=xray.max_retries, verify=xray.verify_tls),
+            or build_transport(
+                str(xray.base_url), retries=xray.max_retries, verify=xray.verify_tls
+            ),
         )
 
     # -- lifecycle ---------------------------------------------------------
@@ -191,7 +201,7 @@ class XrayClient:
         except httpx.TimeoutException as exc:
             raise XrayError(
                 f"Jira isteği {self.settings.xray.timeout_seconds}s içinde yanıt vermedi. "
-                "QA_MCP_XRAY_TIMEOUT_SECONDS değerini artırmayı deneyin.",
+                + (_MAYBE_DONE if path == "/issue" else _RAISE_TIMEOUT),
                 method=method,
                 path=path,
             ) from exc
@@ -252,7 +262,9 @@ class XrayClient:
                 timeout=xray.timeout_seconds,
                 verify=xray.verify_tls,
                 transport=self._transport
-                or httpx.HTTPTransport(retries=xray.max_retries, verify=xray.verify_tls),
+                or build_transport(
+                    xray.cloud_base_url, retries=xray.max_retries, verify=xray.verify_tls
+                ),
                 headers={"Content-Type": "application/json", "Accept": "application/json"},
             )
         return self._cloud_client
@@ -655,6 +667,12 @@ class XrayClient:
                     "Content-Type": "text/xml",
                 },
             )
+        except httpx.TimeoutException as exc:
+            raise XrayError(
+                f"Xray Cloud {self.settings.xray.timeout_seconds}s içinde yanıt vermedi. {_MAYBE_DONE}",
+                method="POST",
+                path=path,
+            ) from exc
         except httpx.HTTPError as exc:
             raise XrayError(f"Xray Cloud'a bağlanılamadı: {exc}", method="POST", path=path) from exc
         if not response.is_success:
@@ -715,6 +733,13 @@ class XrayClient:
         base = f"{self.settings.xray.base_url}/rest/raven/{version}"
         try:
             response = self._client.request(method, f"{base}{path}", **kwargs)
+        except httpx.TimeoutException as exc:
+            raise XrayError(
+                f"Xray (raven) API'si {self.settings.xray.timeout_seconds}s içinde yanıt vermedi. "
+                + (_RAISE_TIMEOUT if method == "GET" else _MAYBE_DONE),
+                method=method,
+                path=path,
+            ) from exc
         except httpx.HTTPError as exc:
             raise XrayError(
                 f"Xray (raven) API'sine bağlanılamadı: {exc}", method=method, path=path

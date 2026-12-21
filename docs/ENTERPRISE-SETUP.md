@@ -330,7 +330,17 @@ docker run -i --rm -v "$PWD:/workspace:ro" \
 For `testrun_analyze`, each entry is one run, oldest first. A directory of JUnit
 files counts as a single run, which is what Surefire and Gradle produce. For
 Playwright, prefer its JSON report (`--reporter=json`): the JUnit one does not
-say which tests passed only on retry.
+say which tests passed only on retry. Results that share a name in one run are
+listed separately (`#2`, `#3`), because a retry and another data set look the
+same. XML files in the directory that are not JUnit reports are skipped.
+
+---
+
+## Behind a proxy
+
+The integrations honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. When Jira or
+SonarQube is on your own network, add its host to `NO_PROXY`. SOCKS proxies are
+not supported.
 
 ---
 

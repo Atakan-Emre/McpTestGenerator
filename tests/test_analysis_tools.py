@@ -104,17 +104,10 @@ class TestRunAnalysis:
         assert result["failure_clusters"][0]["tests"] == ["s::a", "s::b"]
 
     def test_a_retry_within_a_run_is_flaky(self):
-        retried = (
-            '<testsuite><testcase name="t"><failure message="x"/></testcase>'
-            '<testcase name="t"/></testsuite>'
-        )
-        surefire = (
-            '<testsuite><testcase name="t"><flakyFailure message="x"/></testcase></testsuite>'
-        )
-        for report in (retried, surefire):
-            result = analyze_runs([report])
-            assert result["runs"][0]["passed"] == 1
-            assert [t["test"] for t in result["flaky"]] == ["t"]
+        report = '<testsuite><testcase name="t"><flakyFailure message="x"/></testcase></testsuite>'
+        result = analyze_runs([report])
+        assert result["runs"][0]["passed"] == 1
+        assert [t["test"] for t in result["flaky"]] == ["t"]
 
     def test_a_directory_is_one_run(self, tmp_path):
         for name in ("a", "b"):

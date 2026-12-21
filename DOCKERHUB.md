@@ -101,7 +101,7 @@ docker run -i --rm -v "$PWD:/workspace:ro" \
 | Tag | Meaning |
 |-----|---------|
 | `latest` | Most recent stable image |
-| `2.2.0` | Current stable release |
+| `2.2.1` | Current stable release |
 | `2.2` | Major/minor convenience tag |
 | `2` | Major convenience tag |
 
