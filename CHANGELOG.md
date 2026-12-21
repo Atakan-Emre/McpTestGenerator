@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.1] - 2026-12-21
+
+### Fixed
+- **`testrun_analyze` could hide a failure.** Results sharing a name in one run
+  were taken for retries and only the last one counted, so a failing data set or
+  browser vanished behind a later pass. Each now stays a result of its own
+  (`#2`, `#3`), and the recommendations point them out
+- **`testrun_analyze` listed a regression as flaky** when the test had passed on
+  retry in some earlier run
+- **`testrun_analyze` rejected a whole report directory** over one XML file that is
+  not a JUnit report, such as TestNG's own. It is skipped and reported
+- **`xray_import_results` garbled names** in report text that declares an encoding
+  other than UTF-8, which made Xray create wrongly named Tests
+- **Xray writes that time out** no longer read as "could not connect": the message
+  says the write may have gone through and to check Jira before retrying
+- **`testcase_from_openapi`**: required body fields are tested even when the document
+  forgets `requestBody.required` (listed under `spec_gaps`); fields are kept when
+  `oneOf`/`anyOf` is combined with `allOf` or `properties`; limits respect
+  `multipleOf`; the valid request no longer holds values the schema rejects; and an
+  impossible date in a YAML document no longer fails the tool
+- **`testcase_mobile`** cases had no id
+- **`browserstack_analyze_build`** treated all unnamed sessions as one test
+- **An unreadable workspace file** now gives the reason instead of a generic error
+
+### Changed
+- **Xray, SonarQube and BrowserStack connections use `HTTPS_PROXY`/`HTTP_PROXY`.**
+  They ignored it before. If the variable is set but Jira or SonarQube is internal,
+  add its host to `NO_PROXY`
+- GitHub release notes are taken from this file
+
+---
+
 ## [2.2.0] - 2026-12-21
 
 ### Security

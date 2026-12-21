@@ -9,6 +9,7 @@ buries the reviewer in near-identical tests.
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -249,15 +250,19 @@ def _constraints(f: Field) -> dict[str, Any] | None:
         return {**base, "type": "enum", "allowed_values": schema["enum"]}
     if kind in ("integer", "number"):
         low, high = _number(schema.get("minimum")), _number(schema.get("maximum"))
-        step = _number(schema.get("multipleOf")) or (1 if kind == "integer" else 0.01)
+        multiple = _multiple(schema)
+        step = multiple or (1 if kind == "integer" else 0.01)
         # 3.0 marks exclusivity with a boolean, 3.1 gives the bound itself.
         for key, sign in (("exclusiveMinimum", 1), ("exclusiveMaximum", -1)):
             exclusive = schema.get(key)
             bound = low if sign == 1 else high
-            if exclusive is True and bound is not None:
-                bound = round(bound + sign * step, 10)
-            elif _number(exclusive) is not None:
-                bound = round(_number(exclusive) + sign * step, 10)  # type: ignore[operator]
+            excluded = bound if exclusive is True else _number(exclusive)
+            if excluded is not None:
+                bound = excluded
+            if bound is not None and multiple:
+                bound = _nearest_multiple(bound, multiple, sign, excluded is not None)
+            elif excluded is not None:
+                bound = round(excluded + sign * step, 10)
             if sign == 1:
                 low = bound
             else:
@@ -314,21 +319,51 @@ def _sample(f: Field) -> Any:
     if kind in ("integer", "number"):
         spec = _constraints(f) or {}
         low, high = spec.get("minimum"), spec.get("maximum")
-        return low if low is not None else high if high is not None and high < 1 else 1
+        fallback = _multiple(schema) or 1
+        return (
+            low if low is not None else high if high is not None and high < fallback else fallback
+        )
     if kind == "boolean":
         return True
     if kind == "array":
-        return []
+        size = _number(schema.get("minItems"))
+        return f"<şemaya uyan en az {size} öğeli dizi>" if size else []
     if kind == "object":
-        return {}
+        filled = _number(schema.get("minProperties")) or schema.get("required")
+        return "<şemadaki zorunlu alanları içeren nesne>" if filled else {}
     if schema.get("format") in _FORMATS:
         return _FORMATS[schema["format"]]
     if "pattern" in schema:
         return f"<{schema['pattern']} desenine uyan metin>"
     low = _number(schema.get("minLength")) or 0
     high = _number(schema.get("maxLength"))
-    text = "ornek".ljust(min(int(low), MAX_LITERAL_STRING), "a")
+    if low > MAX_LITERAL_STRING:
+        return f"<{int(low)} karakterlik metin>"
+    text = "ornek".ljust(int(low), "a")
     return text if high is None else text[: int(high)]
+
+
+def _multiple(schema: dict[str, Any]) -> Any:
+    """``multipleOf``, unless it says nothing about the type."""
+    multiple = _number(schema.get("multipleOf"))
+    if not multiple or multiple < 0:
+        return None
+    if schema.get("type") == "integer":
+        return int(multiple) if multiple == int(multiple) else None
+    return multiple
+
+
+def _nearest_multiple(bound: Any, multiple: Any, sign: int, excluded: bool) -> Any:
+    """The first multiple inside the range, going up from a minimum (sign 1)
+    or down from a maximum (-1).
+    """
+    # Decimal, because 0.3 % 0.1 is not zero in binary floating point.
+    value, unit = Decimal(str(bound)), Decimal(str(multiple))
+    count = (value / unit).to_integral_value("ROUND_CEILING" if sign == 1 else "ROUND_FLOOR")
+    result = count * unit
+    if excluded and result == value:
+        result += sign * unit
+    return int(result) if isinstance(multiple, int) else float(result)
 
 
 def _number(value: Any) -> Any:
@@ -342,6 +377,11 @@ def _spec_gaps(op: Operation) -> list[str]:
         gaps.append(f"{op.label}: başarılı yanıt kodu tanımlı değil")
     if op.fields and not op.documented("400", "422", "4XX", "default"):
         gaps.append(f"{op.label}: geçersiz istek yanıtı (400/422) tanımlı değil")
+    if op.body_optional:
+        gaps.append(
+            f"{op.label}: gövdede zorunlu alanlar var ama gövdenin kendisi zorunlu işaretlenmemiş "
+            "(requestBody.required)"
+        )
     if op.secured and not op.documented("401", "4XX", "default"):
         gaps.append(f"{op.label}: 401 yanıtı tanımlı değil")
     loose = [

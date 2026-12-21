@@ -23,6 +23,7 @@ import httpx
 
 from qa_mcp.config import Settings, get_settings
 from qa_mcp.core.errors import QAError
+from qa_mcp.integrations.transport import build_transport
 
 # SonarQube rejects a larger page with a 400.
 MAX_PAGE_SIZE = 500
@@ -88,7 +89,9 @@ class SonarClient:
             timeout=sonar.timeout_seconds,
             verify=sonar.verify_tls,
             transport=transport
-            or httpx.HTTPTransport(retries=sonar.max_retries, verify=sonar.verify_tls),
+            or build_transport(
+                str(sonar.base_url), retries=sonar.max_retries, verify=sonar.verify_tls
+            ),
         )
 
     # -- lifecycle ---------------------------------------------------------

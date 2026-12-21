@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qa-mcp"
-version = "2.2.0"
+version = "2.2.1"
 description = "QA-MCP: Test Standardization & Orchestration Server - MCP server for test design, quality control, run analysis, and Xray, SonarQube and BrowserStack integration"
 readme = "README.md"
 license = "MIT"

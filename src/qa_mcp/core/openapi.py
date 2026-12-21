@@ -46,6 +46,8 @@ class Operation:
     fields: list[Field]
     responses: list[str]
     secured: bool
+    # Has required fields in a body the document does not itself require.
+    body_optional: bool = False
 
     @property
     def label(self) -> str:
@@ -74,9 +76,9 @@ def load(content: str | bytes | dict[str, Any]) -> dict[str, Any]:
             if text.lstrip().startswith("{"):
                 document = json.loads(text)
             else:
-                document = yaml.safe_load(text)
+                document = _Loader(text).get_single_data()
                 _reject_alias_bomb(document)
-        except (UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError, RecursionError) as exc:
+        except (ValueError, yaml.YAMLError, RecursionError) as exc:
             raise OpenApiError(f"Doküman okunamadı: {str(exc).splitlines()[0]}") from exc
 
     if not isinstance(document, dict) or not ("openapi" in document or "swagger" in document):
@@ -120,6 +122,20 @@ def _reject_alias_bomb(document: Any) -> None:
             pending.extend(node)
 
 
+class _Loader(yaml.SafeLoader):
+    """Keeps dates as the text they were written as.
+
+    An example such as 2025-02-30 is a deliberate invalid value, and the default
+    loader fails on it.
+    """
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if not tag.endswith(":timestamp")]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 class _Reader:
     def __init__(self, document: dict[str, Any]) -> None:
         self.document = document
@@ -153,23 +169,14 @@ class _Reader:
         if isinstance(parts, list) and depth < MAX_DEPTH:
             merged: dict[str, Any] = {}
             for part in [*parts, schema]:
-                part = self.schema(part, depth + 1)
-                merged = {
-                    **merged,
-                    **part,
-                    "properties": {
-                        **_dict(merged.get("properties")),
-                        **_dict(part.get("properties")),
-                    },
-                    "required": [*_list(merged.get("required")), *_list(part.get("required"))],
-                }
+                merged = _merge(merged, self.schema(part, depth + 1))
             schema = merged
         for choice in ("oneOf", "anyOf"):
             options = schema.get(choice)
-            if isinstance(options, list) and options and "type" not in schema:
+            if isinstance(options, list) and options and schema.get("type") in (None, "object"):
                 self.warnings[f"{choice} şemalarında yalnızca ilk seçenek kullanıldı."] = None
                 if depth < MAX_DEPTH:
-                    schema = {**self.schema(options[0], depth + 1), **schema}
+                    schema = _merge(self.schema(options[0], depth + 1), schema)
         # OpenAPI 3.1 spells nullable as a list of types.
         kind = schema.get("type")
         if isinstance(kind, list):
@@ -188,9 +195,11 @@ class _Reader:
                 parameters[key] = parameter
 
         fields: list[Field] = []
+        body_required = True
         for (name, location), parameter in parameters.items():
             if location == "body":  # Swagger 2.0
-                fields += self.body(parameter.get("schema"), bool(parameter.get("required")))
+                body_required = parameter.get("required") is True
+                fields += self.body(parameter.get("schema"), body_required)
                 continue
             # Swagger 2.0 puts the constraints on the parameter itself.
             schema = self.schema(parameter.get("schema") or parameter)
@@ -202,7 +211,8 @@ class _Reader:
         if isinstance(content, dict) and content:
             media = next((v for k, v in content.items() if "json" in str(k)), None)
             media = media if media is not None else next(iter(content.values()))
-            fields += self.body(self.resolve(media).get("schema"), body.get("required") is True)
+            body_required = body.get("required") is True
+            fields += self.body(self.resolve(media).get("schema"), body_required)
 
         if len(fields) > MAX_FIELDS:
             self.warnings[f"{method.upper()} {path}: yalnızca ilk {MAX_FIELDS} alan işlendi."] = (
@@ -220,13 +230,18 @@ class _Reader:
             responses=[str(code) for code in responses] if isinstance(responses, dict) else [],
             # An empty requirement ({}) makes authentication optional.
             secured=bool(security) and {} not in _list(security),
+            body_optional=not body_required
+            and any(f.required and f.location == "body" for f in fields),
         )
 
     def body(self, node: Any, required: bool) -> list[Field]:
+        """Fields of a body. ``required`` is the body's own; it is off by default
+        in OpenAPI and often forgotten, so it does not relax the fields inside.
+        """
         schema = self.schema(node)
         if schema.get("properties"):
             fields = []
-            for entry in self.properties(schema, "", required, _refs(node)):
+            for entry in self.properties(schema, "", True, _refs(node)):
                 fields.append(entry)
                 if len(fields) > MAX_FIELDS:
                     break
@@ -254,6 +269,18 @@ class _Reader:
                 yield from self.properties(child, f"{prefix}{name}.", needed, path | refs)
             else:
                 yield Field(f"{prefix}{name}", "body", needed, child)
+
+
+def _merge(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Both schemas at once: ``second`` wins, but neither loses its fields."""
+    merged = {**first, **second}
+    properties = {**_dict(first.get("properties")), **_dict(second.get("properties"))}
+    required = [*_list(first.get("required")), *_list(second.get("required"))]
+    if properties:
+        merged["properties"] = properties
+    if required:
+        merged["required"] = required
+    return merged
 
 
 def _refs(node: Any) -> frozenset[str]:

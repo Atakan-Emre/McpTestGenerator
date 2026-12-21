@@ -14,9 +14,11 @@ from pathlib import Path
 from qa_mcp.core.errors import InvalidInputError
 from qa_mcp.core.junit import (
     FAILING,
+    JUnitError,
     TestOutcome,
     TestRun,
     collect,
+    encode_text,
     failure_signature,
     parse_document,
 )
@@ -42,7 +44,9 @@ def analyze_runs(runs: list[str], workspace: Path | None = None, max_items: int 
         raise InvalidInputError("En az bir test koşumu gerekli.")
     max_items = max(1, max_items)
 
-    parsed = [_load(run, workspace) for run in runs]
+    loaded = [_load(run, workspace) for run in runs]
+    parsed = [run for run, _ in loaded]
+    unread = sum(skipped for _, skipped in loaded)
     latest = parsed[-1]
     history = _classify(parsed)
 
@@ -66,20 +70,29 @@ def analyze_runs(runs: list[str], workspace: Path | None = None, max_items: int 
             {"test": t.key, "seconds": round(t.duration, 3)} for t in slowest[:5] if t.duration
         ],
         "truncated": truncated,
-        "recommendations": _recommend(parsed, clusters, history, specific),
+        "recommendations": _recommend(parsed, clusters, history, specific, unread),
     }
 
 
-def _load(run: str, workspace: Path | None) -> TestRun:
-    text = run.lstrip("\ufeff \t\r\n")
-    if text.startswith(("<", "{")):
-        # Encoded here, so a declaration naming another encoding no longer holds.
-        if text.startswith("<?xml"):
-            text = text.partition("?>")[2]
-        documents = [text.encode("utf-8")]
+def _load(run: str, workspace: Path | None) -> tuple[TestRun, int]:
+    """Read one run; also return how many files had to be left out.
+
+    A report directory often holds other XML too, such as TestNG's own files.
+    """
+    if run.lstrip("\ufeff \t\r\n").startswith(("<", "{")):
+        documents = [encode_text(run)]
     else:
         documents = read_tree(run, "*.xml", workspace)
-    return collect(result for document in documents for result in _parse(document))
+    parsed = []
+    error: JUnitError | None = None
+    for document in documents:
+        try:
+            parsed.append(_parse(document))
+        except JUnitError as exc:
+            error = exc
+    if error and not parsed:
+        raise error
+    return collect(parsed), len(documents) - len(parsed)
 
 
 def _parse(document: bytes) -> list[TestOutcome]:
@@ -180,7 +193,10 @@ def _classify(runs: list[TestRun]) -> dict[str, list[dict]]:
                 for t in seen
             ),
         }
-        if changes >= 2 or any(t.flaked for t in seen):
+        flaked = any(t.flaked for t in seen)
+        # An old retry does not explain a test that has kept failing since.
+        broke = changes == 1 and all(failing[-2:])
+        if changes >= 2 or (flaked and not broke):
             result["flaky"].append(entry)
         elif changes == 1:
             result["regressions" if failing[-1] else "recovered"].append(entry)
@@ -196,10 +212,21 @@ def _recommend(
     clusters: list[dict],
     history: dict[str, list[dict]],
     specific: list[dict],
+    unread: int,
 ) -> list[str]:
     recommendations = []
     if not runs[-1].tests:
         recommendations.append("Son koşumda hiç test yok; raporun doğru üretildiğini kontrol edin.")
+    if unread:
+        recommendations.append(
+            f"Dizindeki {unread} XML dosyası okunabilir bir JUnit raporu değil ve atlandı; "
+            "aralarında yarım kalmış bir rapor olmadığından emin olun."
+        )
+    if runs[-1].repeated:
+        recommendations.append(
+            f"Son koşumda {runs[-1].repeated} sonuç başka bir testle aynı adı taşıyor (#2, #3 ...): "
+            "yeniden deneme veya aynı testin farklı verisi olabilir."
+        )
     if clusters and clusters[0]["count"] > 1:
         recommendations.append(
             f"{clusters[0]['count']} hata aynı imzayı paylaşıyor; önce bu ortak nedeni inceleyin."

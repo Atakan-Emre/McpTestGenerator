@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from qa_mcp import __version__
 from qa_mcp.config import Settings, get_settings, reload_settings
 from qa_mcp.core.errors import InvalidInputError, QAError
+from qa_mcp.core.junit import encode_text
 from qa_mcp.core.results import (
     BoundaryResult,
     BrowserStackBuildAnalysis,
@@ -686,8 +687,8 @@ def xray_import_results(
     test_execution_key verilmezse yeni bir Test Execution açılır. Xray, mevcut
     bir Test ile eşleştiremediği her sonuç için yeni bir Test OLUŞTURUR.
     """
-    if report.lstrip().startswith("<"):
-        content = report.strip().encode("utf-8")
+    if report.lstrip("\ufeff \t\r\n").startswith("<"):
+        content = encode_text(report)
     else:
         content = read_file(report, get_settings().workspace_dir)
     with _xray_client() as client:

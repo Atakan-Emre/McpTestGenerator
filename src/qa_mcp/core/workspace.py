@@ -36,19 +36,33 @@ def resolve(path: str, workspace: Path | None) -> Path:
         raise WorkspaceError("Geçersiz dosya yolu.") from exc
     if not target.is_relative_to(root):
         raise WorkspaceError("Yol, QA_MCP_WORKSPACE_DIR dizininin dışında.")
-    if not target.exists():
+    try:
+        found = target.exists()
+    except OSError as exc:
+        raise _unreadable(path, exc) from exc
+    if not found:
         raise WorkspaceError(f"Bulunamadı: {path}")
     return target
+
+
+def _unreadable(path: str, exc: OSError) -> WorkspaceError:
+    # Long report text passed as a path ends up here, hence the cut.
+    return WorkspaceError(f"Okunamadı ({exc.strerror or type(exc).__name__}): {path[:200]}")
 
 
 def read_file(path: str, workspace: Path | None) -> bytes:
     """Read one file from the workspace."""
     target = resolve(path, workspace)
-    if not target.is_file():
-        raise WorkspaceError(f"Dosya değil: {path}")
-    if target.stat().st_size > MAX_FILE_BYTES:
-        raise WorkspaceError(f"Dosya {MAX_FILE_BYTES // (1024 * 1024)} MB sınırını aşıyor: {path}")
-    return target.read_bytes()
+    try:
+        if not target.is_file():
+            raise WorkspaceError(f"Dosya değil: {path}")
+        if target.stat().st_size > MAX_FILE_BYTES:
+            raise WorkspaceError(
+                f"Dosya {MAX_FILE_BYTES // (1024 * 1024)} MB sınırını aşıyor: {path}"
+            )
+        return target.read_bytes()
+    except OSError as exc:
+        raise _unreadable(path, exc) from exc
 
 
 def read_tree(path: str, pattern: str, workspace: Path | None) -> list[bytes]:

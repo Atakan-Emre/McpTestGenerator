@@ -21,6 +21,7 @@ import httpx
 
 from qa_mcp.config import Settings, get_settings
 from qa_mcp.core.errors import QAError
+from qa_mcp.integrations.transport import build_transport
 
 PAGE_SIZE = 100
 MAX_SESSIONS = 1000
@@ -70,7 +71,9 @@ class BrowserStackClient:
             timeout=config.timeout_seconds,
             verify=config.verify_tls,
             transport=transport
-            or httpx.HTTPTransport(retries=config.max_retries, verify=config.verify_tls),
+            or build_transport(
+                self._url("automate", ""), retries=config.max_retries, verify=config.verify_tls
+            ),
         )
 
     # -- lifecycle ---------------------------------------------------------
@@ -198,8 +201,13 @@ def _analyze(sessions: list[dict[str, Any]], max_items: int) -> dict[str, Any]:
     by_environment: dict[str, Counter[str]] = defaultdict(Counter)
     reasons: dict[str, str] = {}
     totals: Counter[str] = Counter()
-    for session in sessions:
-        name = str(session.get("name") or "(adsız oturum)")
+    unnamed = 0
+    for index, session in enumerate(sessions, start=1):
+        name = str(session.get("name") or "")
+        if not name:
+            # Sharing one label would compare unrelated tests with each other.
+            unnamed += 1
+            name = f"(adsız oturum {session.get('hashed_id') or index})"
         environment, result = _environment(session), _result(session)
         totals[result] += 1
         by_environment[environment][result] += 1
@@ -249,6 +257,11 @@ def _analyze(sessions: list[dict[str, Any]], max_items: int) -> dict[str, Any]:
     if scopes["unstable"]:
         recommendations.append(
             f"{scopes['unstable']} test aynı ortamda hem geçmiş hem kalmış: flaky olabilir."
+        )
+    if unnamed:
+        recommendations.append(
+            f"{unnamed} oturumun adı yok; hangi testin hangi cihazda kaldığı karşılaştırılamıyor. "
+            "Oturuma test adını verin."
         )
     if totals["unmarked"]:
         recommendations.append(
